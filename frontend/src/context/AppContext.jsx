@@ -257,10 +257,16 @@ export const AppProvider = ({ children }) => {
     }
   }, [currentUser]);
 
+  const generateIdempotencyKey = () => {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+    return `idem-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  };
+
   // Auth Operations
   const login = async (email, password) => {
     const cleanInput = (email || '').trim().toLowerCase();
-    const cleanPhone = cleanInput.replace(/[\s+-]/g, '');
 
     try {
       const res = await fetch(`${API_URL}/auth/login`, {
@@ -269,58 +275,18 @@ export const AppProvider = ({ children }) => {
         body: JSON.stringify({ email: cleanInput, password })
       });
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         localStorage.setItem('token', data.token);
         localStorage.setItem('user', JSON.stringify(data.user));
         setCurrentUser(data.user);
         await syncBackendData(data.token, data.user);
         return { success: true, user: data.user };
       }
+      return { success: false, message: data.message || 'Invalid email/phone or password.' };
     } catch (err) {
-      console.warn('Backend API connection failed, attempting local authentication fallback:', err.message);
+      console.error('Authentication request failed:', err.message);
+      return { success: false, message: 'Unable to reach authentication server. Please check your connection and try again.' };
     }
-
-    // Fallback authentication against mockUsers / db.staff for offline or un-synced staff accounts
-    const allUsers = [...(db.users || []), ...(mockData.mockUsers || [])];
-    const foundUser = allUsers.find(u =>
-      (u.email && u.email.toLowerCase() === cleanInput) ||
-      (u.phone && u.phone.replace(/[\s+-]/g, '') === cleanPhone) ||
-      (u.name && u.name.toLowerCase() === cleanInput)
-    );
-
-    const foundStaff = (db.staff || []).find(s =>
-      (s.email && s.email.toLowerCase() === cleanInput) ||
-      (s.phone && s.phone.replace(/[\s+-]/g, '') === cleanPhone) ||
-      (s.name && s.name.toLowerCase() === cleanInput)
-    );
-
-    if (foundUser || foundStaff) {
-      const userObj = foundUser ? {
-        id: foundUser._id || foundUser.id,
-        name: foundUser.name,
-        email: foundUser.email || `${foundUser.phone}@salonsync.com`,
-        phone: foundUser.phone,
-        role: foundUser.role || 'STAFF',
-        salonId: foundUser.salonId || 'salon_luxe_123',
-        branchId: foundUser.branchId || 'branch_mumbai_1'
-      } : {
-        id: foundStaff._id,
-        name: foundStaff.name,
-        email: foundStaff.email || `${foundStaff.phone}@salonsync.com`,
-        phone: foundStaff.phone,
-        role: 'STAFF',
-        salonId: foundStaff.salonId || 'salon_luxe_123',
-        branchId: foundStaff.branchId || 'branch_mumbai_1'
-      };
-
-      const mockToken = 'mock_jwt_token_' + Date.now();
-      localStorage.setItem('token', mockToken);
-      localStorage.setItem('user', JSON.stringify(userObj));
-      setCurrentUser(userObj);
-      return { success: true, user: userObj };
-    }
-
-    return { success: false, message: 'Invalid email/phone or password.' };
   };
 
   const signup = async (payload) => {
@@ -331,73 +297,17 @@ export const AppProvider = ({ children }) => {
         body: JSON.stringify(payload)
       });
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         localStorage.setItem('token', data.token);
         localStorage.setItem('user', JSON.stringify(data.user));
         setCurrentUser(data.user);
         await syncBackendData(data.token, data.user);
         return { success: true };
       }
-      return { success: false, message: data.message };
+      return { success: false, message: data.message || 'Registration failed.' };
     } catch (err) {
-      console.warn('Backend API connection failed during signup, activating local registration fallback:', err.message);
-      const newUserId = 'usr_' + Date.now();
-      const newSalonId = 'salon_' + Date.now();
-      const newBranchId = 'branch_' + Date.now();
-
-      const newUser = {
-        id: newUserId,
-        name: payload.ownerName || payload.name || 'Salon User',
-        email: payload.email,
-        phone: payload.phone,
-        role: payload.role || 'SALON_OWNER',
-        salonId: payload.role === 'CLIENT' ? null : newSalonId,
-        branchId: payload.role === 'CLIENT' ? null : newBranchId
-      };
-
-      const mockToken = 'mock_jwt_token_' + Date.now();
-      localStorage.setItem('token', mockToken);
-      localStorage.setItem('user', JSON.stringify(newUser));
-
-      if (payload.role !== 'CLIENT') {
-        const newSalon = {
-          _id: newSalonId,
-          name: payload.salonName || `${newUser.name}'s Salon`,
-          ownerName: newUser.name,
-          email: payload.email,
-          phone: payload.phone,
-          address: payload.salonAddress || 'Main Salon Floor',
-          city: payload.city || 'Mumbai',
-          state: payload.state || 'Maharashtra',
-          gstNumber: payload.gstNumber || '',
-          businessType: payload.businessType || 'Premium Unisex Salon',
-          subscriptionPlan: 'Starter Salon',
-          subscriptionStatus: 'Trial'
-        };
-        const newBranch = {
-          _id: newBranchId,
-          salonId: newSalonId,
-          name: 'Main Branch',
-          address: payload.salonAddress || 'Main Salon Floor',
-          city: payload.city || 'Mumbai',
-          state: payload.state || 'Maharashtra',
-          phone: payload.phone,
-          status: 'Active'
-        };
-        setCurrentSalon(newSalon);
-        setCurrentBranch(newBranch);
-        localStorage.setItem('salon', JSON.stringify(newSalon));
-        localStorage.setItem('branch', JSON.stringify(newBranch));
-        setDb(prev => ({
-          ...prev,
-          salons: [newSalon, ...(prev.salons || [])],
-          branches: [newBranch, ...(prev.branches || [])],
-          users: [newUser, ...(prev.users || [])]
-        }));
-      }
-
-      setCurrentUser(newUser);
-      return { success: true };
+      console.error('Signup request failed:', err.message);
+      return { success: false, message: 'Unable to reach registration server. Please try again.' };
     }
   };
 
@@ -489,6 +399,10 @@ export const AppProvider = ({ children }) => {
   const addCustomer = async (customer) => {
     try {
       const token = localStorage.getItem('token');
+      if (!token) {
+        addToast('You must be signed in to add customers.', 'error');
+        return null;
+      }
       const res = await fetch(`${API_URL}/customers`, {
         method: 'POST',
         headers: {
@@ -497,31 +411,35 @@ export const AppProvider = ({ children }) => {
         },
         body: JSON.stringify({
           ...customer,
-          branchId: currentBranch ? currentBranch._id : null
+          branchId: customer.branchId || (currentBranch ? currentBranch._id : undefined)
         })
       });
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         await syncBackendData(token);
-
-        // Show login credentials if a new CLIENT user was auto-created
         if (data.clientCredentials) {
-          addToast(`✅ Client account created!\nEmail: ${data.clientCredentials.email}\nPassword: ${data.clientCredentials.defaultPassword}`, 'success', 8000);
+          addToast(`Client account created! Email: ${data.clientCredentials.email}`, 'success', 6000);
         } else {
           addToast('Customer added successfully!', 'success');
         }
-
         return data.data;
       }
+      addToast(data.message || 'Failed to add customer.', 'error');
+      return null;
     } catch (err) {
       console.error('Error adding customer:', err);
-      addToast('Failed to add customer', 'error');
+      addToast('Network error while adding customer.', 'error');
+      return null;
     }
   };
 
   const updateCustomer = async (id, updatedFields) => {
     try {
       const token = localStorage.getItem('token');
+      if (!token) {
+        addToast('You must be signed in to update customers.', 'error');
+        return null;
+      }
       const res = await fetch(`${API_URL}/customers/${id}`, {
         method: 'PUT',
         headers: {
@@ -531,20 +449,27 @@ export const AppProvider = ({ children }) => {
         body: JSON.stringify(updatedFields)
       });
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         await syncBackendData(token);
         addToast('Customer updated successfully!', 'success');
         return data.data;
       }
+      addToast(data.message || 'Failed to update customer.', 'error');
+      return null;
     } catch (err) {
       console.error('Error updating customer:', err);
-      addToast('Failed to update customer', 'error');
+      addToast('Network error while updating customer.', 'error');
+      return null;
     }
   };
 
   const deleteCustomer = async (id) => {
     try {
       const token = localStorage.getItem('token');
+      if (!token) {
+        addToast('You must be signed in to delete customers.', 'error');
+        return false;
+      }
       const res = await fetch(`${API_URL}/customers/${id}`, {
         method: 'DELETE',
         headers: {
@@ -552,179 +477,117 @@ export const AppProvider = ({ children }) => {
         }
       });
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         await syncBackendData(token);
         addToast('Customer deleted successfully!', 'info');
+        return true;
       }
+      addToast(data.message || 'Failed to delete customer.', 'error');
+      return false;
     } catch (err) {
       console.error('Error deleting customer:', err);
-      addToast('Failed to delete customer', 'error');
+      addToast('Network error while deleting customer.', 'error');
+      return false;
     }
   };
 
   const addAppointment = async (appt) => {
     try {
       const token = localStorage.getItem('token');
-      const user = currentUser || JSON.parse(localStorage.getItem('user') || '{}');
+      if (!token) {
+        return { success: false, message: 'Please sign in to book an appointment.' };
+      }
+      const user = currentUser || safeParse(localStorage.getItem('user')) || {};
       const branchIdToUse = appt.branchId || (currentBranch ? currentBranch._id : user?.branchId);
 
-      if (token) {
-        const res = await fetch(`${API_URL}/appointments`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`
-          },
-          body: JSON.stringify({
-            ...appt,
-            salonId: user?.salonId || appt.salonId,
-            branchId: branchIdToUse
-          })
-        });
-        const data = await res.json();
-        if (data.success) {
-          await syncBackendData(token);
-          return { success: true, data: data.data };
-        } else if (data.message) {
-          console.warn('Backend appointment booking warning:', data.message);
-        }
+      const res = await fetch(`${API_URL}/appointments`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`,
+          'Idempotency-Key': generateIdempotencyKey()
+        },
+        body: JSON.stringify({
+          ...appt,
+          salonId: appt.salonId || user?.salonId,
+          branchId: branchIdToUse
+        })
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        await syncBackendData(token);
+        return { success: true, data: data.data };
       }
+      const msg = data.message || 'Failed to book appointment.';
+      addToast(msg, 'error');
+      return { success: false, message: msg };
     } catch (err) {
       console.error('Error adding appointment on backend:', err);
+      const msg = 'Unable to reach server to book appointment.';
+      addToast(msg, 'error');
+      return { success: false, message: msg };
     }
-
-    // Local state fallback persistence
-    const localAppt = {
-      _id: 'appt_' + Date.now() + Math.random().toString(36).substring(2, 6),
-      salonId: currentUser?.salonId || 'salon_luxe_123',
-      branchId: appt.branchId || (currentBranch ? currentBranch._id : 'branch_mumbai_1'),
-      customerId: appt.customerId || null,
-      staffId: appt.staffId || null,
-      services: appt.services || [],
-      date: appt.date || new Date().toISOString().split('T')[0],
-      time: appt.time || '10:00',
-      status: appt.status || 'Scheduled',
-      createdAt: new Date().toISOString()
-    };
-
-    setDb(prev => {
-      const updated = {
-        ...prev,
-        appointments: [localAppt, ...(prev.appointments || [])]
-      };
-      localStorage.setItem('sf_appointments', JSON.stringify(updated.appointments));
-      return updated;
-    });
-
-    return { success: true, data: localAppt };
   };
 
-
-  const updateAppointmentStatus = async (id, status) => {
+  const updateAppointmentStatus = async (id, status, extraFields = {}) => {
     try {
-      setDb(prev => {
-        const targetAppt = prev.appointments.find(a => a._id === id);
-        let updatedProducts = [...prev.products];
-        let newConsumptions = [...(prev.inventoryConsumptions || [])];
-        let wasDeducted = targetAppt?.inventoryDeducted || false;
-
-        if (status === 'Completed' && targetAppt && !wasDeducted) {
-          wasDeducted = true;
-          const cust = (prev.customers || []).find(c => String(c._id) === String(targetAppt.customerId));
-          const staff = (prev.staff || []).find(s => String(s._id) === String(targetAppt.staffId));
-          const servIds = (targetAppt.services || []).map(s => s.serviceId).filter(Boolean);
-          const populatedServices = (prev.services || []).filter(s => servIds.some(sid => String(sid) === String(s._id)));
-
-          populatedServices.forEach(srv => {
-            (srv.requiredProducts || []).forEach(reqProd => {
-              if (reqProd.productId && reqProd.quantity > 0) {
-                const prodIndex = updatedProducts.findIndex(p => String(p._id) === String(reqProd.productId));
-                if (prodIndex !== -1) {
-                  const prod = updatedProducts[prodIndex];
-                  const newQty = Math.max(0, prod.quantity - reqProd.quantity);
-                  updatedProducts[prodIndex] = { ...prod, quantity: newQty };
-
-                  newConsumptions.unshift({
-                    _id: 'cons_' + Date.now() + Math.random(),
-                    salonId: targetAppt.salonId,
-                    branchId: targetAppt.branchId,
-                    productId: prod._id,
-                    productName: prod.name,
-                    quantityConsumed: reqProd.quantity,
-                    unit: reqProd.unit || 'units',
-                    serviceId: srv._id,
-                    serviceName: srv.name,
-                    customerId: targetAppt.customerId,
-                    customerName: cust ? cust.name : 'Client',
-                    staffId: targetAppt.staffId,
-                    staffName: staff ? staff.name : 'Staff',
-                    appointmentId: targetAppt._id,
-                    date: new Date().toISOString()
-                  });
-                }
-              }
-            });
-          });
-        }
-
-        const updatedAppts = prev.appointments.map(a => a._id === id ? { ...a, status, inventoryDeducted: wasDeducted } : a);
-        localStorage.setItem('sf_appointments', JSON.stringify(updatedAppts));
-        localStorage.setItem('sf_products', JSON.stringify(updatedProducts));
-        localStorage.setItem('sf_inventory_consumptions', JSON.stringify(newConsumptions));
-
-        return {
-          ...prev,
-          appointments: updatedAppts,
-          products: updatedProducts,
-          inventoryConsumptions: newConsumptions
-        };
-      });
-
       const token = localStorage.getItem('token');
-      if (token) {
-        const res = await fetch(`${API_URL}/appointments/${id}`, {
-          method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`
-          },
-          body: JSON.stringify({ status })
-        });
-        const data = await res.json();
-        if (data.success) {
-          await syncBackendData(token);
-        }
+      if (!token) {
+        addToast('You must be signed in to update appointments.', 'error');
+        return { success: false, message: 'Authentication required' };
       }
+      const res = await fetch(`${API_URL}/appointments/${id}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`,
+          'Idempotency-Key': generateIdempotencyKey()
+        },
+        body: JSON.stringify({ status, ...extraFields })
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        await syncBackendData(token);
+        return { success: true, data: data.data };
+      }
+      const msg = data.message || 'Failed to update appointment status.';
+      addToast(msg, 'error');
+      return { success: false, message: msg };
     } catch (err) {
       console.error('Error updating appointment status:', err);
+      addToast('Network error while updating appointment status.', 'error');
+      return { success: false, message: err.message };
     }
   };
 
   const updateAppointment = async (id, updatedFields) => {
     try {
-      // Optimistic local update
-      setDb(prev => {
-        const updatedAppts = prev.appointments.map(a => a._id === id ? { ...a, ...updatedFields } : a);
-        localStorage.setItem('sf_appointments', JSON.stringify(updatedAppts));
-        return { ...prev, appointments: updatedAppts };
-      });
       const token = localStorage.getItem('token');
-      if (token) {
-        const res = await fetch(`${API_URL}/appointments/${id}`, {
-          method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`
-          },
-          body: JSON.stringify(updatedFields)
-        });
-        const data = await res.json();
-        if (data.success) {
-          await syncBackendData(token);
-        }
+      if (!token) {
+        addToast('You must be signed in to update appointments.', 'error');
+        return { success: false, message: 'Authentication required' };
       }
+      const res = await fetch(`${API_URL}/appointments/${id}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`,
+          'Idempotency-Key': generateIdempotencyKey()
+        },
+        body: JSON.stringify(updatedFields)
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        await syncBackendData(token);
+        return { success: true, data: data.data };
+      }
+      const msg = data.message || 'Failed to update appointment.';
+      addToast(msg, 'error');
+      return { success: false, message: msg };
     } catch (err) {
       console.error('Error updating appointment:', err);
+      addToast('Network error while updating appointment.', 'error');
+      return { success: false, message: err.message };
     }
   };
 
@@ -740,11 +603,16 @@ export const AppProvider = ({ children }) => {
         body: JSON.stringify(srv)
       });
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         await syncBackendData(token);
+        return data.data;
       }
+      addToast(data.message || 'Failed to add service.', 'error');
+      return null;
     } catch (err) {
       console.error('Error adding service:', err);
+      addToast('Network error while adding service.', 'error');
+      return null;
     }
   };
 
@@ -760,48 +628,48 @@ export const AppProvider = ({ children }) => {
         body: JSON.stringify(pkg)
       });
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         await syncBackendData(token);
+        return data.data;
       }
+      addToast(data.message || 'Failed to add package.', 'error');
+      return null;
     } catch (err) {
       console.error('Error adding package:', err);
+      return null;
     }
   };
 
   const addExpense = async (exp) => {
     try {
-      const newExp = {
-        _id: 'exp_' + Date.now() + Math.random(),
-        ...exp,
-        salonId: currentUser?.salonId || 'salon_luxe_123',
-        branchId: exp.branchId || (currentBranch ? currentBranch._id : 'branch_mumbai_1'),
-        createdBy: currentUser?.name || 'Manager',
-        createdAt: exp.date || new Date().toISOString()
-      };
-
-      setDb(prev => {
-        const updatedExp = [newExp, ...(prev.expenses || [])];
-        localStorage.setItem('sf_expenses', JSON.stringify(updatedExp));
-        return { ...prev, expenses: updatedExp };
-      });
-
       const token = localStorage.getItem('token');
-      if (token) {
-        const res = await fetch(`${API_URL}/expenses`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`
-          },
-          body: JSON.stringify(exp)
-        });
-        const data = await res.json();
-        if (data.success) {
-          await syncBackendData(token);
-        }
+      if (!token) {
+        addToast('You must be signed in to record expenses.', 'error');
+        return null;
       }
+      const res = await fetch(`${API_URL}/expenses`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          ...exp,
+          branchId: exp.branchId || (currentBranch ? currentBranch._id : undefined)
+        })
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        await syncBackendData(token);
+        addToast('Expense recorded successfully!', 'success');
+        return data.data;
+      }
+      addToast(data.message || 'Failed to record expense.', 'error');
+      return null;
     } catch (err) {
       console.error('Error adding expense:', err);
+      addToast('Network error while adding expense.', 'error');
+      return null;
     }
   };
 
@@ -919,53 +787,51 @@ export const AppProvider = ({ children }) => {
 
   const updateExpense = async (id, updatedFields) => {
     try {
-      setDb(prev => {
-        const updatedExp = (prev.expenses || []).map(e => e._id === id ? { ...e, ...updatedFields } : e);
-        localStorage.setItem('sf_expenses', JSON.stringify(updatedExp));
-        return { ...prev, expenses: updatedExp };
-      });
-
       const token = localStorage.getItem('token');
-      if (token) {
-        const res = await fetch(`${API_URL}/expenses/${id}`, {
-          method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`
-          },
-          body: JSON.stringify(updatedFields)
-        });
-        const data = await res.json();
-        if (data.success) {
-          await syncBackendData(token);
-        }
+      if (!token) return null;
+      const res = await fetch(`${API_URL}/expenses/${id}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify(updatedFields)
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        await syncBackendData(token);
+        addToast('Expense updated successfully!', 'success');
+        return data.data;
       }
+      addToast(data.message || 'Failed to update expense.', 'error');
+      return null;
     } catch (err) {
       console.error('Error updating expense:', err);
+      addToast('Network error while updating expense.', 'error');
+      return null;
     }
   };
 
   const deleteExpense = async (id) => {
     try {
-      setDb(prev => {
-        const updatedExp = (prev.expenses || []).filter(e => e._id !== id);
-        localStorage.setItem('sf_expenses', JSON.stringify(updatedExp));
-        return { ...prev, expenses: updatedExp };
-      });
-
       const token = localStorage.getItem('token');
-      if (token) {
-        const res = await fetch(`${API_URL}/expenses/${id}`, {
-          method: 'DELETE',
-          headers: { 'Authorization': `Bearer ${token}` }
-        });
-        const data = await res.json();
-        if (data.success) {
-          await syncBackendData(token);
-        }
+      if (!token) return false;
+      const res = await fetch(`${API_URL}/expenses/${id}`, {
+        method: 'DELETE',
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        await syncBackendData(token);
+        addToast('Expense deleted.', 'info');
+        return true;
       }
+      addToast(data.message || 'Failed to delete expense.', 'error');
+      return false;
     } catch (err) {
       console.error('Error deleting expense:', err);
+      addToast('Network error while deleting expense.', 'error');
+      return false;
     }
   };
 
@@ -981,35 +847,51 @@ export const AppProvider = ({ children }) => {
         body: JSON.stringify(prod)
       });
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         await syncBackendData(token);
+        addToast('Product added successfully!', 'success');
+        return data.data;
       }
+      addToast(data.message || 'Failed to add product.', 'error');
+      return null;
     } catch (err) {
       console.error('Error adding product:', err);
+      addToast('Network error while adding product.', 'error');
+      return null;
     }
   };
 
-  const updateProductQuantity = async (productId, delta) => {
+  const updateProductQuantity = async (productId, delta, reason = 'Manual inventory adjustment') => {
     try {
       const token = localStorage.getItem('token');
-      const matched = db.products.find(p => p._id === productId);
-      if (!matched) return;
-      const res = await fetch(`${API_URL}/products/${productId}`, {
-        method: 'PUT',
+      if (!token) return null;
+      const numDelta = Number(delta);
+      if (isNaN(numDelta) || numDelta === 0) return null;
+      const res = await fetch(`${API_URL}/products/${productId}/adjust-stock`, {
+        method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
+          'Authorization': `Bearer ${token}`,
+          'Idempotency-Key': generateIdempotencyKey()
         },
         body: JSON.stringify({
-          quantity: Math.max(0, matched.quantity + delta)
+          delta: numDelta,
+          reason,
+          type: numDelta > 0 ? 'PURCHASE' : 'ADJUSTMENT'
         })
       });
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         await syncBackendData(token);
+        addToast('Inventory stock updated.', 'success');
+        return data.data;
       }
+      addToast(data.message || 'Failed to adjust stock.', 'error');
+      return null;
     } catch (err) {
       console.error('Error updating product stock:', err);
+      addToast('Network error while updating stock.', 'error');
+      return null;
     }
   };
 
@@ -1035,83 +917,62 @@ export const AppProvider = ({ children }) => {
 
   const addStaff = async (member) => {
     try {
-      const newStaff = {
-        _id: 'staff_' + Date.now() + Math.random().toString(36).substring(2, 6),
-        salonId: currentUser?.salonId || 'salon_luxe_123',
-        branchId: currentBranch ? currentBranch._id : 'branch_mumbai_1',
-        name: member.name,
-        phone: member.phone,
-        email: member.email || `${member.phone}@salonsync.com`,
-        role: member.role || 'Stylist',
-        salary: Number(member.salary) || 0,
-        commissionPercentage: Number(member.commissionPercentage) || 10,
-        rating: 5.0,
-        specialization: member.specialization || [],
-        services: member.services || [],
-        experienceYears: Number(member.experienceYears) || 3,
-        experienceLevel: member.experienceLevel || 'Senior Specialist',
-        bio: member.bio || '',
-        avatar: member.avatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=200',
-        status: member.status || 'Active'
-      };
-
-      setDb(prev => {
-        const updatedStaff = [newStaff, ...(prev.staff || [])];
-        localStorage.setItem('sf_staff', JSON.stringify(updatedStaff));
-        return { ...prev, staff: updatedStaff };
-      });
-
       const token = localStorage.getItem('token');
-      if (token) {
-        const res = await fetch(`${API_URL}/staff`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`
-          },
-          body: JSON.stringify({
-            ...member,
-            branchId: currentBranch ? currentBranch._id : null
-          })
-        });
-        const data = await res.json();
-        if (data.success) {
-          const creds = data.credentials || { email: member.email || `${member.phone}@salonsync.com`, password: member.password || 'password123' };
-          addToast(`✅ Staff registered! Login Email/Phone: ${member.email || member.phone} | Password: ${creds.password}`, 'success', 10000);
-          await syncBackendData(token);
-          return data;
-        }
+      if (!token) {
+        addToast('You must be signed in to add staff.', 'error');
+        return null;
       }
+      const res = await fetch(`${API_URL}/staff`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          ...member,
+          branchId: member.branchId || (currentBranch ? currentBranch._id : undefined)
+        })
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        const creds = data.credentials || { email: member.email || `${member.phone}@salonsync.com`, password: member.password || 'password123' };
+        addToast(`Staff registered! Login Email/Phone: ${member.email || member.phone} | Password: ${creds.password}`, 'success', 10000);
+        await syncBackendData(token);
+        return data;
+      }
+      addToast(data.message || 'Failed to add staff member.', 'error');
+      return null;
     } catch (err) {
       console.error('Error adding staff:', err);
+      addToast('Network error while adding staff member.', 'error');
+      return null;
     }
   };
 
   const updateStaff = async (staffId, updatedFields) => {
     try {
-      setDb(prev => {
-        const updatedStaff = (prev.staff || []).map(s => String(s._id) === String(staffId) ? { ...s, ...updatedFields } : s);
-        localStorage.setItem('sf_staff', JSON.stringify(updatedStaff));
-        return { ...prev, staff: updatedStaff };
-      });
-
       const token = localStorage.getItem('token');
-      if (token) {
-        const res = await fetch(`${API_URL}/staff/${staffId}`, {
-          method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`
-          },
-          body: JSON.stringify(updatedFields)
-        });
-        const data = await res.json();
-        if (data.success) {
-          await syncBackendData(token);
-        }
+      if (!token) return null;
+      const res = await fetch(`${API_URL}/staff/${staffId}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify(updatedFields)
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        await syncBackendData(token);
+        addToast('Staff profile updated.', 'success');
+        return data.data;
       }
+      addToast(data.message || 'Failed to update staff member.', 'error');
+      return null;
     } catch (err) {
       console.error('Error updating staff:', err);
+      addToast('Network error while updating staff.', 'error');
+      return null;
     }
   };
 
@@ -1127,14 +988,19 @@ export const AppProvider = ({ children }) => {
         body: JSON.stringify(updatedFields)
       });
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         await syncBackendData(token);
+        addToast('Service updated.', 'success');
+        return data.data;
       }
+      addToast(data.message || 'Failed to update service.', 'error');
+      return null;
     } catch (err) {
       console.error('Error updating service:', err);
+      addToast('Network error while updating service.', 'error');
+      return null;
     }
   };
-
 
   const updateProduct = async (productId, updatedFields) => {
     try {
@@ -1148,11 +1014,17 @@ export const AppProvider = ({ children }) => {
         body: JSON.stringify(updatedFields)
       });
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         await syncBackendData(token);
+        addToast('Product updated.', 'success');
+        return data.data;
       }
+      addToast(data.message || 'Failed to update product.', 'error');
+      return null;
     } catch (err) {
       console.error('Error updating product:', err);
+      addToast('Network error while updating product.', 'error');
+      return null;
     }
   };
 
@@ -2460,62 +2332,31 @@ export const AppProvider = ({ children }) => {
   const createInvoice = async (invoiceData) => {
     try {
       const token = localStorage.getItem('token');
-      if (token) {
-        const res = await fetch(`${API_URL}/invoices`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`
-          },
-          body: JSON.stringify(invoiceData)
-        });
-        const data = await res.json();
-        if (data.success) {
-          await syncBackendData(token);
-          return data.data;
-        } else if (data.message) {
-          console.warn('Backend invoice creation note:', data.message);
-        }
+      if (!token) {
+        addToast('You must be signed in to generate invoices.', 'error');
+        return null;
       }
+      const res = await fetch(`${API_URL}/invoices`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`,
+          'Idempotency-Key': generateIdempotencyKey()
+        },
+        body: JSON.stringify(invoiceData)
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        await syncBackendData(token);
+        return data.data;
+      }
+      addToast(data.message || 'Failed to create invoice.', 'error');
+      return null;
     } catch (err) {
       console.error('Error creating invoice on backend:', err);
+      addToast('Network error while generating invoice.', 'error');
+      return null;
     }
-
-    // Resilient local state persistence fallback
-    const localInvoiceNumber = `INV-${new Date().getFullYear()}-${String((db.invoices?.length || 0) + 1).padStart(4, '0')}`;
-    const servicesTotal = (invoiceData.services || []).reduce((acc, s) => acc + ((Number(s.price) || 0) * (Number(s.quantity) || 1)), 0);
-    const productsTotal = (invoiceData.products || []).reduce((acc, p) => acc + ((Number(p.price) || 0) * (Number(p.quantity) || 1)), 0);
-    const subTotal = servicesTotal + productsTotal;
-    const taxAmt = Math.round(subTotal * ((Number(invoiceData.tax) || 0) / 100));
-    const finalAmt = Math.max(0, Math.round(subTotal + taxAmt - (Number(invoiceData.discount) || 0) - (Number(invoiceData.redeemPoints) || 0)));
-
-    const fallbackInvoice = {
-      _id: 'inv_' + Date.now(),
-      invoiceNumber: localInvoiceNumber,
-      salonId: currentUser?.salonId || 'salon_luxe_123',
-      branchId: currentBranch?._id || currentUser?.branchId || 'branch_mumbai_1',
-      customerId: invoiceData.customerId || null,
-      services: invoiceData.services || [],
-      products: invoiceData.products || [],
-      tax: Number(invoiceData.tax) || 0,
-      discount: Number(invoiceData.discount) || 0,
-      finalAmount: finalAmt,
-      paymentMethod: invoiceData.paymentMethod || 'Cash',
-      paymentStatus: 'Paid',
-      staffId: invoiceData.staffId || null,
-      createdAt: new Date().toISOString()
-    };
-
-    setDb(prev => {
-      const updated = {
-        ...prev,
-        invoices: [fallbackInvoice, ...(prev.invoices || [])]
-      };
-      localStorage.setItem('sf_invoices', JSON.stringify(updated.invoices));
-      return updated;
-    });
-
-    return fallbackInvoice;
   };
 
   // Change Salon details (Owner Profile settings)

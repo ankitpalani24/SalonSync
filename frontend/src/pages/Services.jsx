@@ -136,8 +136,9 @@ const Services = () => {
 
         if (srvRec) {
           const qty = item.quantity || 1;
+          const historicalPrice = (item.price !== undefined && item.price !== null) ? Number(item.price) : srvRec.price;
           const fin = calculateServiceProfitability(
-            srvRec.price,
+            historicalPrice,
             srvRec.materialCost,
             srvRec.staffCommissionPercentage,
             srvRec.taxPercentage,
@@ -207,7 +208,7 @@ const Services = () => {
   }, [services, invoices, appointments]);
 
   // Form Submit Handler
-  const handleServiceSubmit = (e) => {
+  const handleServiceSubmit = async (e) => {
     e.preventDefault();
     const fin = calculateServiceProfitability(
       srvPrice, srvCost, srvCommissionPct, srvTaxPct, srvDiscountAmt, srvAllocatedCostPct
@@ -229,15 +230,15 @@ const Services = () => {
       requiredProducts
     };
 
-    if (editingService) {
-      updateService(editingService._id, payload);
-    } else {
-      addService(payload);
+    const res = editingService
+      ? await updateService(editingService._id, payload)
+      : await addService(payload);
+
+    if (res) {
+      setShowSrvModal(false);
+      setEditingService(null);
+      resetForm();
     }
-    
-    setShowSrvModal(false);
-    setEditingService(null);
-    resetForm();
   };
 
   const resetForm = () => {

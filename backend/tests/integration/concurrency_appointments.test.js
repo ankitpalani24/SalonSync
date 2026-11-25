@@ -120,7 +120,7 @@ describe('SalonSync Master Appointment Concurrency & Collision Security Suite', 
 
   // TEST 1: 2-Request Concurrency on Exact Same Slot
   test('TEST 1: 2 simultaneous booking requests for exact same staff/slot -> 1 succeeds, 1 rejected', async () => {
-    const bookingDate = '2026-09-01';
+    const bookingDate = new Date(Date.now() + 2 * 86400000).toISOString().split('T')[0];
     const bookingTime = '10:00';
 
     const [resA, resB] = await Promise.all([
@@ -167,7 +167,7 @@ describe('SalonSync Master Appointment Concurrency & Collision Security Suite', 
 
   // TEST 2: Overlapping Appointments (10:00-11:00)
   test('TEST 2: Overlapping appointment intervals (10:30-11:30 and 09:30-10:30) are rejected; back-to-back allowed', async () => {
-    const bookingDate = '2026-09-02';
+    const bookingDate = new Date(Date.now() + 3 * 86400000).toISOString().split('T')[0];
 
     // 1. Book 10:00 to 11:00 (duration: 60)
     const baseAppt = await request(app)
@@ -239,7 +239,7 @@ describe('SalonSync Master Appointment Concurrency & Collision Security Suite', 
 
   // TEST 3: Different Staff Concurrency
   test('TEST 3: Concurrent bookings for different staff members at the same time slot both succeed', async () => {
-    const bookingDate = '2026-09-03';
+    const bookingDate = new Date(Date.now() + 4 * 86400000).toISOString().split('T')[0];
     const bookingTime = '10:00';
 
     const [resA, resB] = await Promise.all([
@@ -271,7 +271,7 @@ describe('SalonSync Master Appointment Concurrency & Collision Security Suite', 
 
   // TEST 4: Cancelled Appointment Slot Release
   test('TEST 4: Cancelled appointment frees the slot for subsequent bookings', async () => {
-    const bookingDate = '2026-09-04';
+    const bookingDate = new Date(Date.now() + 5 * 86400000).toISOString().split('T')[0];
     const bookingTime = '10:00';
 
     // 1. Create appointment
@@ -311,7 +311,7 @@ describe('SalonSync Master Appointment Concurrency & Collision Security Suite', 
 
   // TEST 5: Rescheduling & Concurrent Reschedule Collision
   test('TEST 5: Rescheduling frees old slot, occupies new slot, and concurrent reschedule collisions are rejected', async () => {
-    const bookingDate = '2026-09-05';
+    const bookingDate = new Date(Date.now() + 6 * 86400000).toISOString().split('T')[0];
 
     // 1. Create Appt 1 at 10:00 and Appt 2 at 11:00
     const appt1Res = await request(app)
@@ -364,7 +364,7 @@ describe('SalonSync Master Appointment Concurrency & Collision Security Suite', 
 
   // TEST 6: 20-Request High Concurrency on Single Slot
   test('TEST 6: 20 concurrent booking requests for a single slot -> Exactly 1 succeeds, 19 rejected', async () => {
-    const bookingDate = '2026-09-06';
+    const bookingDate = new Date(Date.now() + 7 * 86400000).toISOString().split('T')[0];
     const bookingTime = '14:00';
 
     // Create 20 unique customers
@@ -413,7 +413,7 @@ describe('SalonSync Master Appointment Concurrency & Collision Security Suite', 
 
   // TEST 7: Different Slot Concurrency (All Succeed)
   test('TEST 7: Concurrent bookings for different non-overlapping slots (10:00, 11:00, 12:00, 13:00) all succeed', async () => {
-    const bookingDate = '2026-09-07';
+    const bookingDate = new Date(Date.now() + 8 * 86400000).toISOString().split('T')[0];
     const slots = ['10:00', '11:00', '12:00', '13:00'];
 
     const requests = slots.map((t, idx) =>
@@ -444,7 +444,7 @@ describe('SalonSync Master Appointment Concurrency & Collision Security Suite', 
 
   // TEST 8: Cross-Tenant Security & Isolation
   test('TEST 8: Tenant B cannot book staff from Tenant A or manipulate Tenant A appointments', async () => {
-    const bookingDate = '2026-09-08';
+    const bookingDate = new Date(Date.now() + 9 * 86400000).toISOString().split('T')[0];
 
     // 1. Tenant B attempts to book Staff A (belongs to Salon A)
     const crossBookRes = await request(app)

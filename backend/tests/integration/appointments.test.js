@@ -27,7 +27,7 @@ describe('Appointment Booking & Double-Booking Prevention Integration Tests', ()
   });
 
   test('creates a valid appointment', async () => {
-    const apptDate = new Date('2026-09-01T00:00:00.000Z');
+    const apptDate = new Date(Date.now() + 2 * 86400000).toISOString().split('T')[0];
 
     const res = await request(app)
       .post('/api/appointments')
@@ -46,7 +46,8 @@ describe('Appointment Booking & Double-Booking Prevention Integration Tests', ()
   });
 
   test('PREVENTS DOUBLE BOOKING: rejects overlapping appointment for same staff and time', async () => {
-    const apptDate = new Date('2026-09-01T00:00:00.000Z');
+    const apptDateStr = new Date(Date.now() + 3 * 86400000).toISOString().split('T')[0];
+    const apptDate = new Date(`${apptDateStr}T00:00:00.000Z`);
 
     // Create initial booking
     await models.Appointment.create({
@@ -196,7 +197,7 @@ describe('Appointment Booking & Double-Booking Prevention Integration Tests', ()
         customerName: 'New Walk-in Client',
         customerPhone: '9876543210',
         staffId: staff._id,
-        date: new Date('2026-09-02T00:00:00.000Z'),
+        date: new Date(Date.now() + 4 * 86400000).toISOString().split('T')[0],
         time: '11:00',
         services: [{ name: 'Signature Haircut', price: 1500 }]
       });

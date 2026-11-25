@@ -401,7 +401,7 @@ describe('SalonSync API Security, Input Validation & Abuse Stress Suite', () => 
         phone: '9888899999'
       });
 
-      const testDate = '2026-10-15';
+      const testDate = new Date(Date.now() + 3 * 86400000).toISOString().split('T')[0];
       const testTime = '11:00';
 
       const bookingPromises = Array.from({ length: 20 }).map(() =>

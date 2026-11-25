@@ -19,6 +19,7 @@ import {
 import StaffDashboard from '../components/StaffDashboard';
 import AnimatedNumber from '../components/AnimatedNumber';
 import { formatCurrency, formatPercent, formatNumber } from '../utils/formatters';
+import { getTodayDateStr, isPastDateTime } from '../utils/dateValidation';
 
 // ─── KPI CARD COMPONENT ──────────────────────────────────────────────────────
 const KpiCard = ({ title, value, subtitle, icon: Icon, iconColor = '#708238', iconBg, trend, trendUp, accentBorder, glowColor, delay = 0 }) => {
@@ -127,7 +128,7 @@ const Dashboard = ({ setActivePage }) => {
     };
     loadStats();
     return () => { isMounted = false; };
-  }, [currentBranch?._id, db.invoices?.length, db.expenses?.length, db.appointments?.length]);
+  }, [currentBranch?._id, db.invoices, db.expenses, db.appointments, db.customers, db.products, db.staff]);
 
   // Filter entities by tenant (salonId) and active branch
   const salonInvoices = tenantFilter(db.invoices || []);
@@ -458,11 +459,11 @@ const Dashboard = ({ setActivePage }) => {
     const upcomingMyAppts = myAppointments.filter(a => ['Scheduled', 'Confirmed', 'In Progress'].includes(a.status));
     const pastMyAppts = myAppointments.filter(a => ['Completed', 'Cancelled'].includes(a.status));
 
-    const myStaffIds = pastMyAppts.map(a => a.staffId);
-    const favStaffId = myStaffIds.sort((a,b) =>
-      myStaffIds.filter(v => v===a).length - myStaffIds.filter(v => v===b).length
+    const myStaffIds = pastMyAppts.map(a => (typeof a.staffId === 'object' ? a.staffId?._id : a.staffId)).filter(Boolean);
+    const favStaffId = myStaffIds.sort((a, b) =>
+      myStaffIds.filter(v => String(v) === String(a)).length - myStaffIds.filter(v => String(v) === String(b)).length
     ).pop();
-    const favStaff = db.staff.find(s => s._id === favStaffId) || db.staff[0];
+    const favStaff = db.staff.find(s => String(s._id) === String(favStaffId)) || db.staff[0];
 
     const salonsList = db.salons || [];
     const filteredSalons = salonsList.filter(s =>
@@ -507,6 +508,10 @@ const Dashboard = ({ setActivePage }) => {
       e.preventDefault();
       if (!selectedSalon || !selectedService || !bookingBranchId || !bookingStaffId || !bookingDate || !bookingTime) {
         addToast('Please fill out all booking fields', 'warning');
+        return;
+      }
+      if (isPastDateTime(bookingDate, bookingTime)) {
+        addToast('Cannot book an appointment for a past date or time.', 'error');
         return;
       }
 
@@ -1113,7 +1118,7 @@ const Dashboard = ({ setActivePage }) => {
                   <div className="form-group">
                     <label>Select Stylist</label>
                     <select className="form-control" required value={bookingStaffId} onChange={e => setBookingStaffId(e.target.value)}>
-                      {db.staff.filter(st => st.salonId === selectedSalon._id).map(st => (
+                      {db.staff.filter(st => st.salonId === selectedSalon._id && st.status !== 'Inactive').map(st => (
                         <option key={st._id} value={st._id}>{st.name} ({st.role})</option>
                       ))}
                     </select>
@@ -1125,6 +1130,7 @@ const Dashboard = ({ setActivePage }) => {
                       type="date"
                       className="form-control"
                       required
+                      min={getTodayDateStr()}
                       value={bookingDate}
                       onChange={e => setBookingDate(e.target.value)}
                     />
@@ -1282,7 +1288,7 @@ const Dashboard = ({ setActivePage }) => {
         />
         <KpiCard
           title="New Customers"
-          value={<AnimatedNumber value={newCustomersThisMonth || totalCustomers} type="number" triggerKey={`${currentBranch?._id || 'all'}-${statsFetchTimestamp}`} />}
+          value={<AnimatedNumber value={newCustomersThisMonth} type="number" triggerKey={`${currentBranch?._id || 'all'}-${statsFetchTimestamp}`} />}
           subtitle={`Acquired in ${currentMonthName}`}
           icon={UserPlus}
           iconColor="#2ecc71"

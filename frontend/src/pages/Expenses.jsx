@@ -263,22 +263,19 @@ const Expenses = () => {
       branchId: expBranchId || (currentBranch ? currentBranch._id : null)
     };
 
-    if (editingExpense) {
-      await updateExpense(editingExpense._id, payload);
-      addToast('Expense record updated successfully', 'success');
-    } else {
-      await addExpense(payload);
-      addToast('Expense logged successfully', 'success');
-    }
+    const res = editingExpense
+      ? await updateExpense(editingExpense._id, payload)
+      : await addExpense(payload);
 
-    setShowModal(false);
-    resetForm();
+    if (res) {
+      setShowModal(false);
+      resetForm();
+    }
   };
 
   const handleDelete = async (id) => {
     if (window.confirm('Are you sure you want to delete this expense record?')) {
       await deleteExpense(id);
-      addToast('Expense record removed', 'info');
     }
   };
 

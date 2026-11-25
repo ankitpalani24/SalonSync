@@ -93,7 +93,7 @@ describe('SalonSync Multi-Instance / Distributed Concurrency & Scaling Test Suit
   // TEST 1: Cross-Instance 20-Request Appointment Concurrency
   // ----------------------------------------------------
   test('TEST 1: 20 concurrent booking requests distributed across Server A and Server B -> Exactly 1 succeeds, 19 fail', async () => {
-    const bookingDate = '2026-10-01';
+    const bookingDate = new Date(Date.now() + 2 * 86400000).toISOString().split('T')[0];
     const bookingTime = '14:00';
 
     // 1. Create 20 unique customers
@@ -145,7 +145,7 @@ describe('SalonSync Multi-Instance / Distributed Concurrency & Scaling Test Suit
     const slotReservations = await models.SlotReservation.find({
       salonId: salon._id,
       staffId: staffA._id,
-      dateStr: '2026-10-01'
+      dateStr: bookingDate
     });
     // 60 minutes = 4 slices of 15 mins (14:00, 14:15, 14:30, 14:45)
     expect(slotReservations.length).toBe(4);
@@ -155,7 +155,7 @@ describe('SalonSync Multi-Instance / Distributed Concurrency & Scaling Test Suit
   // TEST 2: Cross-Instance Rescheduling Concurrency
   // ----------------------------------------------------
   test('TEST 2: Simultaneous rescheduling requests through Server A and Server B targeting the same slot -> Exactly 1 succeeds', async () => {
-    const bookingDate = '2026-10-02';
+    const bookingDate = new Date(Date.now() + 3 * 86400000).toISOString().split('T')[0];
 
     // 1. Create two existing appointments at different times
     const appt1Res = await request(serverA)
@@ -265,7 +265,7 @@ describe('SalonSync Multi-Instance / Distributed Concurrency & Scaling Test Suit
   // TEST 5: Cross-Instance Slot Cancellation and Immediate Rebooking
   // ----------------------------------------------------
   test('TEST 5: Server A books -> Server B cancels -> Server A immediately rebooks -> Succeeds cleanly', async () => {
-    const bookingDate = '2026-10-03';
+    const bookingDate = new Date(Date.now() + 4 * 86400000).toISOString().split('T')[0];
     const bookingTime = '10:00';
 
     // 1. Server A books 10:00

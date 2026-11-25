@@ -5,6 +5,7 @@ import {
   SlidersHorizontal, Check, Zap, Globe
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { getTodayDateStr, isPastDateTime } from '../utils/dateValidation';
 
 const SalonDiscovery = ({ setActivePage }) => {
   const { discoverSalons, addAppointment, addToast } = useApp();
@@ -55,21 +56,28 @@ const SalonDiscovery = ({ setActivePage }) => {
       addToast('Please enter your name and contact phone number.', 'warning');
       return;
     }
+    if (isPastDateTime(bookingDate, bookingTime)) {
+      addToast('Cannot book an appointment for a past date or time.', 'error');
+      return;
+    }
 
-    await addAppointment({
+    const res = await addAppointment({
       clientName: bookingClientName,
       clientPhone: bookingClientPhone,
       services: [{ name: bookingService, price: selectedSalonForBooking?.startingPrice || 500 }],
       salonId: selectedSalonForBooking?._id,
       date: bookingDate,
       time: bookingTime,
-      status: 'Confirmed'
+      status: 'Scheduled'
     });
 
-    setSelectedSalonForBooking(null);
-    setBookingClientName('');
-    setBookingClientPhone('');
-    addToast(`🎉 Booking confirmed at ${selectedSalonForBooking?.name} for ${bookingDate} at ${bookingTime}!`, 'success');
+    if (res && res.success) {
+      const bookedSalonName = selectedSalonForBooking?.name;
+      setSelectedSalonForBooking(null);
+      setBookingClientName('');
+      setBookingClientPhone('');
+      addToast(`Booking confirmed at ${bookedSalonName} for ${bookingDate} at ${bookingTime}!`, 'success');
+    }
   };
 
   return (
@@ -391,7 +399,7 @@ const SalonDiscovery = ({ setActivePage }) => {
               <div className="grid-2-cols">
                 <div className="form-group">
                   <label>Date *</label>
-                  <input type="date" required className="form-control" value={bookingDate} onChange={(e) => setBookingDate(e.target.value)} />
+                  <input type="date" required min={getTodayDateStr()} className="form-control" value={bookingDate} onChange={(e) => setBookingDate(e.target.value)} />
                 </div>
                 <div className="form-group">
                   <label>Time Slot *</label>

@@ -481,8 +481,6 @@ const Billing = ({ apptForCheckout, clearApptCheckout }) => {
         }
         setSelectedCustId(''); setSelectedStaffId(''); setCheckoutServices([]); setCheckoutProducts([]); setDiscountAmt(0); setRedeemPoints(0);
         setSelectedInvoice(newInvoice);
-      } else {
-        addToast('Failed to generate invoice.', 'error');
       }
     } catch (err) { console.error(err); addToast('Checkout error.', 'error'); }
     finally { setIsProcessing(false); }

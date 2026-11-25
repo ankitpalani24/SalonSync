@@ -498,7 +498,7 @@ describe('SalonSync Final Production Security, Concurrency & Acceptance Test Sui
           salonId: e2eSalonId,
           branchId: secondBranchId,
           staffId,
-          date: new Date().toISOString().split('T')[0],
+          date: new Date(Date.now() + 86400000).toISOString().split('T')[0],
           time: '11:00',
           duration: 60,
           services: [{ serviceId, name: 'Gold Radiance Hair Treatment', price: 3000, duration: 60 }]

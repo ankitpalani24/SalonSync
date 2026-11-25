@@ -1,40 +1,14 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Search, Plus, Edit, Trash2, Mail, Phone, Calendar as CalendarIcon,
   User, Download, X, Star, Sparkles, CreditCard, ShoppingBag,
   Clock, ArrowUpRight, CheckCircle2, MessageSquare, Filter, SlidersHorizontal,
-  ChevronRight, Camera, Image, Layers, Activity, Award, ExternalLink,
+  ChevronRight, Layers, Activity, Award, ExternalLink,
   ShieldCheck, RefreshCw, FileText, ArrowRight, Heart, DollarSign, Tag,
   ChevronLeft, Send, AlertCircle, Bookmark, Layers3
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { formatCurrency, formatPercent, formatNumber } from '../utils/formatters';
-
-// ─── SAMPLE BEFORE & AFTER TRANSFORMATION SEED DATA ──────────────────────────
-const INITIAL_BEFORE_AFTER = {
-  cust_1: [
-    {
-      id: 'ba_1',
-      title: 'Global Balayage & Gold Hair Transformation',
-      date: '2026-06-20',
-      serviceName: 'Global Balayage & Highlights',
-      beforeImg: 'https://images.unsplash.com/photo-1522337360788-8b13dee7a37e?w=500',
-      afterImg: 'https://images.unsplash.com/photo-1560869713-7d0a29430803?w=500',
-      notes: 'Lightened from natural dark brown to warm honey gold balayage with Olaplex bond repair.'
-    }
-  ],
-  cust_3: [
-    {
-      id: 'ba_2',
-      title: '24K Gold Rejuvenation Facial',
-      date: '2026-06-15',
-      serviceName: '24K Gold Luxury Facial',
-      beforeImg: 'https://images.unsplash.com/photo-1512290900676-26c2a4d4b51d?w=500',
-      afterImg: 'https://images.unsplash.com/photo-1570172619644-dfd03ed5d881?w=500',
-      notes: 'Instant skin hydration & radiant golden glow achieved.'
-    }
-  ]
-};
 
 // Helper for date formatting
 const formatDate = (dateStr) => {
@@ -72,6 +46,23 @@ const Customers = ({ setActivePage, setSelectedApptForCheckout }) => {
   // Directory Selection State
   const [selectedCust, setSelectedCust] = useState(customers[0] || null);
 
+  useEffect(() => {
+    if (customers.length === 0) {
+      setSelectedCust(null);
+      return;
+    }
+    if (!selectedCust) {
+      setSelectedCust(customers[0]);
+      return;
+    }
+    const fresh = customers.find(c => String(c._id) === String(selectedCust._id));
+    if (fresh) {
+      setSelectedCust(fresh);
+    } else {
+      setSelectedCust(customers[0]);
+    }
+  }, [customers]);
+
   // Search & Multi-Filter States
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
@@ -88,17 +79,13 @@ const Customers = ({ setActivePage, setSelectedApptForCheckout }) => {
   // Modal Dialog States
   const [showAddModal, setShowAddModal] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
-  const [showBAModal, setShowBAModal] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Dynamic Customer Notes Map
   const [customerNotesMap, setCustomerNotesMap] = useState({});
   const [newNoteText, setNewNoteText] = useState('');
 
-  // Before & After Local Gallery State
-  const [transformations, setTransformations] = useState(INITIAL_BEFORE_AFTER);
-
   // Form Field States
-  const [photo, setPhoto] = useState('');
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
@@ -107,13 +94,6 @@ const Customers = ({ setActivePage, setSelectedApptForCheckout }) => {
   const [address, setAddress] = useState('');
   const [notes, setNotes] = useState('');
   const [membershipLevel, setMembershipLevel] = useState('None');
-
-  // Transformation Form States
-  const [baTitle, setBaTitle] = useState('');
-  const [baService, setBaService] = useState('');
-  const [baBeforeUrl, setBaBeforeUrl] = useState('');
-  const [baAfterUrl, setBaAfterUrl] = useState('');
-  const [baNotes, setBaNotes] = useState('');
 
   // ────────────────────────────────────────────────────────────────────────────
   // 360° CUSTOMER ANALYTICS COMPUTATIONS
@@ -429,7 +409,6 @@ const Customers = ({ setActivePage, setSelectedApptForCheckout }) => {
   // ACTION HANDLERS
   // ────────────────────────────────────────────────────────────────────────────
   const handleOpenAdd = () => {
-    setPhoto('');
     setName('');
     setPhone('');
     setEmail('');
@@ -441,47 +420,82 @@ const Customers = ({ setActivePage, setSelectedApptForCheckout }) => {
     setShowAddModal(true);
   };
 
-  const handleAddSubmit = (e) => {
+  const handleAddSubmit = async (e) => {
     e.preventDefault();
-    const created = addCustomer({
-      name, phone, email, gender, birthday, address, notes,
-      photo: photo || `https://images.unsplash.com/photo-1544005313-94ddf0286df2?w=150`,
-      membershipLevel,
-      loyaltyPoints: 50 // Welcome bonus
-    });
-    addToast(`Added new customer ${name}`, 'success');
-    setShowAddModal(false);
-    if (created) setSelectedCust(created);
+    if (isSubmitting) return;
+    if (!name.trim() || !phone.trim()) {
+      addToast('Customer full name and mobile number are required.', 'error');
+      return;
+    }
+    setIsSubmitting(true);
+    try {
+      const created = await addCustomer({
+        name: name.trim(),
+        phone: phone.trim(),
+        email: email.trim(),
+        gender,
+        birthday: birthday || undefined,
+        address: address.trim(),
+        notes: notes.trim(),
+        membershipLevel,
+        loyaltyPoints: 50
+      });
+      if (created) {
+        setShowAddModal(false);
+        setSelectedCust(created);
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const handleOpenEdit = (cust) => {
     setSelectedCust(cust);
-    setPhoto(cust.photo || '');
-    setName(cust.name);
-    setPhone(cust.phone);
+    setName(cust.name || '');
+    setPhone(cust.phone || '');
     setEmail(cust.email || '');
     setGender(cust.gender || 'Female');
-    setBirthday(cust.birthday || '');
+    setBirthday(cust.birthday ? String(cust.birthday).split('T')[0] : '');
     setAddress(cust.address || '');
     setNotes(cust.notes || '');
     setMembershipLevel(cust.membershipLevel || 'None');
     setShowEditModal(true);
   };
 
-  const handleEditSubmit = (e) => {
+  const handleEditSubmit = async (e) => {
     e.preventDefault();
-    updateCustomer(selectedCust._id, {
-      name, phone, email, gender, birthday, address, notes, photo, membershipLevel
-    });
-    addToast(`Updated ${name}'s customer file`, 'info');
-    setShowEditModal(false);
+    if (isSubmitting || !selectedCust) return;
+    if (!name.trim() || !phone.trim()) {
+      addToast('Customer full name and mobile number are required.', 'error');
+      return;
+    }
+    setIsSubmitting(true);
+    try {
+      const updated = await updateCustomer(selectedCust._id, {
+        name: name.trim(),
+        phone: phone.trim(),
+        email: email.trim(),
+        gender,
+        birthday: birthday || undefined,
+        address: address.trim(),
+        notes: notes.trim(),
+        membershipLevel
+      });
+      if (updated) {
+        setSelectedCust(updated);
+        setShowEditModal(false);
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
-  const handleDelete = (id) => {
+  const handleDelete = async (id) => {
     if (window.confirm('Are you sure you want to remove this customer profile?')) {
-      deleteCustomer(id);
-      setSelectedCust(null);
-      addToast('Customer profile deleted', 'info');
+      const ok = await deleteCustomer(id);
+      if (ok) {
+        setSelectedCust(null);
+      }
     }
   };
 
@@ -502,35 +516,6 @@ const Customers = ({ setActivePage, setSelectedApptForCheckout }) => {
     }));
     setNewNoteText('');
     addToast('Added client note to timeline', 'success');
-  };
-
-  // Add Before & After Transformation
-  const handleAddTransformation = (e) => {
-    e.preventDefault();
-    if (!selectedCust) return;
-    const cid = String(selectedCust._id);
-    const newBA = {
-      id: `ba_${Date.now()}`,
-      title: baTitle || 'Treatment Transformation',
-      serviceName: baService || 'Salon Treatment',
-      beforeImg: baBeforeUrl || 'https://images.unsplash.com/photo-1522337360788-8b13dee7a37e?w=500',
-      afterImg: baAfterUrl || 'https://images.unsplash.com/photo-1560869713-7d0a29430803?w=500',
-      date: new Date().toLocaleDateString('en-CA'),
-      notes: baNotes
-    };
-
-    setTransformations(prev => ({
-      ...prev,
-      [cid]: [newBA, ...(prev[cid] || [])]
-    }));
-
-    addToast('Transformation photos added to customer file', 'success');
-    setShowBAModal(false);
-    setBaTitle('');
-    setBaService('');
-    setBaBeforeUrl('');
-    setBaAfterUrl('');
-    setBaNotes('');
   };
 
   // Export Complete CRM CSV Dataset
@@ -720,11 +705,7 @@ const Customers = ({ setActivePage, setSelectedApptForCheckout }) => {
                     onClick={() => setSelectedCust(cust)}
                   >
                     <div className="crm-dir-avatar">
-                      {cust.photo ? (
-                        <img src={cust.photo} alt={cust.name} />
-                      ) : (
-                        <span>{cust.name.charAt(0)}</span>
-                      )}
+                      <span>{(cust.name || '?').charAt(0).toUpperCase()}</span>
                     </div>
 
                     <div className="crm-dir-info">
@@ -794,11 +775,7 @@ const Customers = ({ setActivePage, setSelectedApptForCheckout }) => {
               <div className="crm-profile-hero">
                 <div className="crm-profile-hero-left">
                   <div className="crm-profile-avatar-large">
-                    {selectedCust.photo ? (
-                      <img src={selectedCust.photo} alt={selectedCust.name} />
-                    ) : (
-                      <span>{selectedCust.name.charAt(0)}</span>
-                    )}
+                    <span>{(selectedCust.name || '?').charAt(0).toUpperCase()}</span>
                   </div>
 
                   <div className="crm-profile-identity">
@@ -937,7 +914,6 @@ const Customers = ({ setActivePage, setSelectedApptForCheckout }) => {
                   { id: 'memberships', label: 'Membership History', icon: ShieldCheck },
                   { id: 'notes', label: 'Customer Notes', icon: FileText },
                   { id: 'preferred', label: 'Preferred Services', icon: Bookmark },
-                  { id: 'beforeafter', label: 'Transformations', icon: Camera },
                 ].map(t => (
                   <button
                     key={t.id}
@@ -995,11 +971,14 @@ const Customers = ({ setActivePage, setSelectedApptForCheckout }) => {
                           <tr><td colSpan="4" style={{ textAlign: 'center', color: 'var(--text-muted)' }}>No appointment records found.</td></tr>
                         ) : (
                           selectedAnalytics.custAppts.map(appt => {
-                            const staff = db.staff.find(s => String(s._id) === String(appt.staffId));
+                            const staffIdVal = typeof appt.staffId === 'object' ? appt.staffId?._id : appt.staffId;
+                            const staff = (typeof appt.staffId === 'object' && appt.staffId?.name)
+                              ? appt.staffId
+                              : db.staff.find(s => String(s._id) === String(staffIdVal));
                             return (
                               <tr key={appt._id}>
                                 <td>
-                                  <strong style={{ color: 'var(--gold-primary)' }}>{appt.date}</strong> at {appt.time}
+                                  <strong style={{ color: 'var(--gold-primary)' }}>{formatDate(appt.date)}</strong> at {appt.time}
                                 </td>
                                 <td>{appt.services ? appt.services.map(s => s.name).join(', ') : 'Treatment'}</td>
                                 <td>{staff ? staff.name : 'Stylist'}</td>
@@ -1249,51 +1228,6 @@ const Customers = ({ setActivePage, setSelectedApptForCheckout }) => {
                   </div>
                 )}
 
-                {/* TAB 11: BEFORE & AFTER TRANSFORMATIONS */}
-                {activeTab === 'beforeafter' && (
-                  <div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem' }}>
-                      <h4 style={{ fontSize: '0.95rem', color: 'var(--text-primary)', fontFamily: 'var(--font-serif)' }}>
-                        Client Treatment Transformations
-                      </h4>
-                      <button className="gold-btn" style={{ padding: '0.45rem 0.85rem', fontSize: '0.78rem' }} onClick={() => setShowBAModal(true)}>
-                        <Camera size={14} /> Add Transformation Photos
-                      </button>
-                    </div>
-
-                    {(!transformations[selectedCust._id] || transformations[selectedCust._id].length === 0) ? (
-                      <div className="crm-empty-state">
-                        No before & after photos uploaded for {selectedCust.name}. Click "Add Transformation Photos" to upload.
-                      </div>
-                    ) : (
-                      <div className="crm-ba-grid">
-                        {transformations[selectedCust._id].map(item => (
-                          <div key={item.id} className="crm-ba-card">
-                            <div className="crm-ba-header">
-                              <strong>{item.title}</strong>
-                              <span className="crm-ba-date">{item.date}</span>
-                            </div>
-
-                            {/* Before & After Comparison Photos */}
-                            <div className="crm-ba-photos">
-                              <div className="crm-ba-photo-box">
-                                <span className="crm-ba-tag before">BEFORE</span>
-                                <img src={item.beforeImg} alt="Before Treatment" />
-                              </div>
-                              <div className="crm-ba-photo-box">
-                                <span className="crm-ba-tag after">AFTER</span>
-                                <img src={item.afterImg} alt="After Treatment" />
-                              </div>
-                            </div>
-
-                            {item.notes && <p className="crm-ba-notes">"{item.notes}"</p>}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-
               </div>
 
             </div>
@@ -1321,17 +1255,6 @@ const Customers = ({ setActivePage, setSelectedApptForCheckout }) => {
             </div>
 
             <form onSubmit={handleAddSubmit}>
-              <div className="form-group">
-                <label>Profile Photo Image URL</label>
-                <input
-                  type="text"
-                  className="form-control"
-                  placeholder="https://images.unsplash.com/..."
-                  value={photo}
-                  onChange={e => setPhoto(e.target.value)}
-                />
-              </div>
-
               <div className="form-group">
                 <label>Full Name *</label>
                 <input type="text" required className="form-control" placeholder="Customer full name" value={name} onChange={e => setName(e.target.value)} />
@@ -1382,7 +1305,9 @@ const Customers = ({ setActivePage, setSelectedApptForCheckout }) => {
                 <textarea className="form-control" rows="2" placeholder="Product allergies, tea preferences, etc." value={notes} onChange={e => setNotes(e.target.value)} />
               </div>
 
-              <button type="submit" className="gold-btn crm-submit-btn">✓ Create Customer File</button>
+              <button type="submit" disabled={isSubmitting} className="gold-btn crm-submit-btn">
+                {isSubmitting ? 'Saving...' : '✓ Create Customer File'}
+              </button>
             </form>
           </div>
         </div>
@@ -1401,11 +1326,6 @@ const Customers = ({ setActivePage, setSelectedApptForCheckout }) => {
             </div>
 
             <form onSubmit={handleEditSubmit}>
-              <div className="form-group">
-                <label>Profile Photo Image URL</label>
-                <input type="text" className="form-control" value={photo} onChange={e => setPhoto(e.target.value)} />
-              </div>
-
               <div className="form-group">
                 <label>Full Name *</label>
                 <input type="text" required className="form-control" value={name} onChange={e => setName(e.target.value)} />
@@ -1456,54 +1376,9 @@ const Customers = ({ setActivePage, setSelectedApptForCheckout }) => {
                 <textarea className="form-control" rows="2" value={notes} onChange={e => setNotes(e.target.value)} />
               </div>
 
-              <button type="submit" className="gold-btn crm-submit-btn">✓ Save Changes</button>
-            </form>
-          </div>
-        </div>
-      )}
-
-
-      {/* ════════════════════════════════════════════════════════════════════
-         BEFORE & AFTER UPLOAD MODAL
-         ════════════════════════════════════════════════════════════════════ */}
-      {showBAModal && selectedCust && (
-        <div className="modal-backdrop-overlay" onClick={() => setShowBAModal(false)}>
-          <div className="modal-scrollable-content crm-modal" onClick={e => e.stopPropagation()}>
-            <div className="crm-modal-header">
-              <h3><Camera size={18} style={{ color: 'var(--gold-primary)' }} /> Add Transformation Photos</h3>
-              <button className="gcal-modal-close" onClick={() => setShowBAModal(false)}><X size={18} /></button>
-            </div>
-
-            <form onSubmit={handleAddTransformation}>
-              <div className="form-group">
-                <label>Transformation Title *</label>
-                <input type="text" required className="form-control" placeholder="e.g. Global Honey Balayage" value={baTitle} onChange={e => setBaTitle(e.target.value)} />
-              </div>
-
-              <div className="form-group">
-                <label>Service / Treatment Rendered</label>
-                <select className="form-control" value={baService} onChange={e => setBaService(e.target.value)}>
-                  <option value="">Select service...</option>
-                  {servicesList.map(s => <option key={s._id} value={s.name}>{s.name}</option>)}
-                </select>
-              </div>
-
-              <div className="form-group">
-                <label>Before Image URL *</label>
-                <input type="text" required className="form-control" placeholder="https://images.unsplash.com/..." value={baBeforeUrl} onChange={e => setBaBeforeUrl(e.target.value)} />
-              </div>
-
-              <div className="form-group">
-                <label>After Image URL *</label>
-                <input type="text" required className="form-control" placeholder="https://images.unsplash.com/..." value={baAfterUrl} onChange={e => setBaAfterUrl(e.target.value)} />
-              </div>
-
-              <div className="form-group">
-                <label>Stylist Notes & Details</label>
-                <textarea className="form-control" rows="2" placeholder="Formula used, processing time..." value={baNotes} onChange={e => setBaNotes(e.target.value)} />
-              </div>
-
-              <button type="submit" className="gold-btn crm-submit-btn">✓ Save Transformation Photos</button>
+              <button type="submit" disabled={isSubmitting} className="gold-btn crm-submit-btn">
+                {isSubmitting ? 'Saving...' : '✓ Save Changes'}
+              </button>
             </form>
           </div>
         </div>

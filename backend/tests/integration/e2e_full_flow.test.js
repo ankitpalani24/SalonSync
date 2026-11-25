@@ -371,7 +371,7 @@ describe('SalonSync Master End-to-End Functional & Integration Verification', ()
   describe('Domain 6, 7, 8, 9 & 10: Appointments, Collision Prevention & Inventory Consumption', () => {
 
     test('books appointment and PREVENTS double-booking collisions for same staff/time', async () => {
-      const bookingDate = new Date('2026-09-15T00:00:00.000Z');
+      const bookingDate = new Date(Date.now() + 5 * 86400000).toISOString().split('T')[0];
 
       // 1. Primary Booking
       const res1 = await request(app)

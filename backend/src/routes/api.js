@@ -524,15 +524,58 @@ router.get('/customers/:id/profile', requirePermission('customers.view'), valida
 }, 'Failed to fetch customer profile'));
 
 router.post('/customers', requirePermission('customers.create'), sanitizeBody([...CUSTOMER_CREATE_FIELDS]), safeHandler(async (req, res) => {
-  const newCustomer = await models.Customer.create({
+  const cleanName = typeof req.body.name === 'string' ? req.body.name.trim() : '';
+  const cleanPhone = typeof req.body.phone === 'string' ? req.body.phone.trim() : '';
+  const cleanEmail = typeof req.body.email === 'string' && req.body.email.trim()
+    ? req.body.email.trim().toLowerCase()
+    : undefined;
+
+  if (!cleanName || !cleanPhone) {
+    return res.status(400).json({ success: false, message: 'Customer name and phone number are required.' });
+  }
+  if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    return res.status(400).json({ success: false, message: 'Please provide a valid email address.' });
+  }
+
+  // Duplicate check within the same salon
+  if (cleanPhone !== 'Walk-in') {
+    const existingByPhone = await models.Customer.findOne({ salonId: req.user.salonId, phone: cleanPhone });
+    if (existingByPhone) {
+      return res.status(409).json({ success: false, message: `A customer with phone ${cleanPhone} already exists.` });
+    }
+  }
+  if (cleanEmail) {
+    const existingByEmail = await models.Customer.findOne({ salonId: req.user.salonId, email: cleanEmail });
+    if (existingByEmail) {
+      return res.status(409).json({ success: false, message: `A customer with email ${cleanEmail} already exists.` });
+    }
+  }
+
+  const customerPayload = {
     ...req.body,
+    name: cleanName,
+    phone: cleanPhone,
     salonId: req.user.salonId
-  });
+  };
+  if (cleanEmail) {
+    customerPayload.email = cleanEmail;
+  } else {
+    delete customerPayload.email;
+  }
+  if (req.body.branchId && mongoose.Types.ObjectId.isValid(req.body.branchId)) {
+    customerPayload.branchId = req.body.branchId;
+  } else if (req.user.branchId) {
+    customerPayload.branchId = req.user.branchId;
+  } else {
+    delete customerPayload.branchId;
+  }
+
+  const newCustomer = await models.Customer.create(customerPayload);
 
   // If the customer has an email, auto-create a CLIENT user so they can log in
   let clientAccountCreated = false;
-  if (req.body.email) {
-    const existingUser = await models.User.findOne({ email: req.body.email.toLowerCase() });
+  if (cleanEmail) {
+    const existingUser = await models.User.findOne({ email: cleanEmail });
     if (!existingUser) {
       // Generate a random temporary password (never returned to the caller)
       const crypto = require('crypto');
@@ -540,9 +583,9 @@ router.post('/customers', requirePermission('customers.create'), sanitizeBody([.
       const salt = await bcrypt.genSalt(BCRYPT_SALT_ROUNDS);
       const hashedPassword = await bcrypt.hash(tempPassword, salt);
       await models.User.create({
-        name: req.body.name,
-        email: req.body.email.toLowerCase(),
-        phone: req.body.phone || '',
+        name: cleanName,
+        email: cleanEmail,
+        phone: cleanPhone,
         password: hashedPassword,
         role: 'CLIENT'
       });
@@ -555,9 +598,47 @@ router.post('/customers', requirePermission('customers.create'), sanitizeBody([.
 }, 'Failed to create customer'));
 
 router.put('/customers/:id', requirePermission('customers.edit'), validateObjectId, sanitizeBody([...CUSTOMER_EDIT_FIELDS]), safeHandler(async (req, res) => {
+  const updates = { ...req.body };
+  if (updates.name !== undefined) {
+    updates.name = String(updates.name).trim();
+    if (!updates.name) return res.status(400).json({ success: false, message: 'Customer name cannot be empty.' });
+  }
+  if (updates.phone !== undefined) {
+    updates.phone = String(updates.phone).trim();
+    if (!updates.phone) return res.status(400).json({ success: false, message: 'Customer phone cannot be empty.' });
+    if (updates.phone !== 'Walk-in') {
+      const dupPhone = await models.Customer.findOne({
+        _id: { $ne: req.params.id },
+        salonId: req.user.salonId,
+        phone: updates.phone
+      });
+      if (dupPhone) return res.status(409).json({ success: false, message: `A customer with phone ${updates.phone} already exists.` });
+    }
+  }
+  if (updates.email !== undefined) {
+    const cleanEmail = String(updates.email || '').trim().toLowerCase();
+    if (cleanEmail) {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        return res.status(400).json({ success: false, message: 'Please provide a valid email address.' });
+      }
+      const dupEmail = await models.Customer.findOne({
+        _id: { $ne: req.params.id },
+        salonId: req.user.salonId,
+        email: cleanEmail
+      });
+      if (dupEmail) return res.status(409).json({ success: false, message: `A customer with email ${cleanEmail} already exists.` });
+      updates.email = cleanEmail;
+    } else {
+      updates.email = '';
+    }
+  }
+  if (updates.branchId !== undefined && !mongoose.Types.ObjectId.isValid(updates.branchId)) {
+    delete updates.branchId;
+  }
+
   const customer = await models.Customer.findOneAndUpdate(
     { _id: req.params.id, ...req.tenantFilter },
-    req.body,
+    updates,
     { new: true, runValidators: true }
   );
   if (!customer) return res.status(404).json({ success: false, message: 'Customer not found' });
@@ -600,17 +681,28 @@ class AppointmentLockManager {
 
 const appointmentLockManager = new AppointmentLockManager();
 
-const parseTimeToMinutes = (timeStr) => {
-  if (!timeStr) return 600; // default 10:00 (600 mins)
+const parseTimeStrict = (timeStr) => {
+  if (!timeStr) return null;
   const clean = String(timeStr).trim();
   const match = clean.match(/^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$/i);
-  if (!match) return 600;
+  if (!match) return null;
   let hours = parseInt(match[1], 10);
   const minutes = parseInt(match[2], 10);
   const period = match[3] ? match[3].toUpperCase() : null;
-  if (period === 'PM' && hours < 12) hours += 12;
-  if (period === 'AM' && hours === 12) hours = 0;
-  return hours * 60 + minutes;
+  if (minutes < 0 || minutes > 59) return null;
+  if (period) {
+    if (hours < 1 || hours > 12) return null;
+    if (period === 'PM' && hours < 12) hours += 12;
+    if (period === 'AM' && hours === 12) hours = 0;
+  } else if (hours < 0 || hours > 23) {
+    return null;
+  }
+  return { minutes: hours * 60 + minutes };
+};
+
+const parseTimeToMinutes = (timeStr) => {
+  const parsed = parseTimeStrict(timeStr);
+  return parsed ? parsed.minutes : 600; // default 10:00 (600 mins)
 };
 
 const isTimeIntervalOverlapping = (startA, durationA, startB, durationB) => {
@@ -630,19 +722,67 @@ const getSlotSlices = (startMinute, duration) => {
   return slices;
 };
 
-const getDateString = (dateInput) => {
-  if (!dateInput) {
-    const now = new Date();
-    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-  }
-  if (typeof dateInput === 'string' && /^\d{4}-\d{2}-\d{2}/.test(dateInput)) {
-    return dateInput.split('T')[0];
-  }
-  const d = new Date(dateInput);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const getBusinessTimezone = () => process.env.SALON_TIMEZONE || 'Asia/Kolkata';
+
+const getBusinessNow = (timeZone = getBusinessTimezone()) => {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23'
+  }).formatToParts(new Date());
+  const map = Object.fromEntries(parts.map(p => [p.type, p.value]));
+  return {
+    dateStr: `${map.year}-${map.month}-${map.day}`,
+    minutes: Number(map.hour) * 60 + Number(map.minute)
+  };
 };
 
-const APPOINTMENT_FIELDS = ['customerId', 'staffId', 'services', 'date', 'time', 'status', 'salonId', 'branchId', 'duration'];
+const getDateString = (dateInput, timeZone = getBusinessTimezone()) => {
+  if (!dateInput) {
+    return getBusinessNow(timeZone).dateStr;
+  }
+  if (typeof dateInput === 'string') {
+    const trimmed = dateInput.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+    if (/^\d{4}-\d{2}-\d{2}T00:00:00(\.000)?Z?$/i.test(trimmed)) return trimmed.slice(0, 10);
+  }
+  const d = new Date(dateInput);
+  if (isNaN(d.getTime())) return null;
+  if (d.toISOString().endsWith('T00:00:00.000Z')) {
+    return d.toISOString().slice(0, 10);
+  }
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(d);
+};
+
+const validateFutureOrPresentSlot = (dateInput, timeStr) => {
+  const apptDateStr = getDateString(dateInput);
+  if (!apptDateStr || !/^\d{4}-\d{2}-\d{2}$/.test(apptDateStr)) {
+    return { valid: false, message: 'Invalid appointment date format.' };
+  }
+  const parsedTime = parseTimeStrict(timeStr);
+  if (!parsedTime) {
+    return { valid: false, message: 'Invalid appointment time format. Expected HH:MM.' };
+  }
+  const { dateStr: todayStr, minutes: nowMinutes } = getBusinessNow();
+  if (apptDateStr < todayStr) {
+    return { valid: false, message: 'Cannot book or reschedule an appointment for a past date.' };
+  }
+  if (apptDateStr === todayStr && parsedTime.minutes < nowMinutes) {
+    return { valid: false, message: 'Cannot book or reschedule an appointment for a time that has already passed today.' };
+  }
+  return { valid: true, dateStr: apptDateStr, startMin: parsedTime.minutes };
+};
+
+const APPOINTMENT_FIELDS = ['customerId', 'staffId', 'services', 'date', 'time', 'status', 'salonId', 'branchId', 'duration', 'cancellationReason'];
 
 router.get('/appointments', requirePermission('appointments.view'), safeHandler(async (req, res) => {
   let filter = { ...req.tenantFilter };
@@ -725,10 +865,10 @@ router.post('/appointments', sensitiveActionLimiter, requireIdempotency, require
   if (!finalStaffId || !mongoose.Types.ObjectId.isValid(finalStaffId)) {
     let staffDoc = null;
     if (finalStaffId) {
-      staffDoc = await models.Staff.findOne({ salonId: targetSalonId, $or: [{ _id: finalStaffId }, { name: req.body.staffName }] });
+      staffDoc = await models.Staff.findOne({ salonId: targetSalonId, status: { $ne: 'Inactive' }, $or: [{ _id: finalStaffId }, { name: req.body.staffName }] });
     }
     if (!staffDoc) {
-      staffDoc = await models.Staff.findOne({ salonId: targetSalonId });
+      staffDoc = await models.Staff.findOne({ salonId: targetSalonId, status: { $ne: 'Inactive' } });
     }
     if (!staffDoc) {
       staffDoc = await models.Staff.create({
@@ -740,12 +880,18 @@ router.post('/appointments', sensitiveActionLimiter, requireIdempotency, require
     }
     finalStaffId = staffDoc._id;
   } else {
-    // Multi-tenant check: Verify staff belongs to target salon
+    // Multi-tenant check: Verify staff belongs to target salon and is active
     const staffDoc = await models.Staff.findOne({ _id: finalStaffId, salonId: targetSalonId });
     if (!staffDoc) {
       return res.status(400).json({
         success: false,
         message: 'Staff member not found or does not belong to this salon'
+      });
+    }
+    if (staffDoc.status === 'Inactive') {
+      return res.status(400).json({
+        success: false,
+        message: 'Cannot assign an appointment to an inactive staff member.'
       });
     }
   }
@@ -813,7 +959,7 @@ router.post('/appointments', sensitiveActionLimiter, requireIdempotency, require
       serviceItems.push({
         serviceId: sDoc ? sDoc._id : (mongoose.Types.ObjectId.isValid(sId) ? sId : null),
         name: item.name || (sDoc ? sDoc.name : 'Salon Service'),
-        price: Number(item.price) || (sDoc ? Number(sDoc.price) : 0) || 0,
+        price: (item.price !== undefined && item.price !== null && item.price !== '') ? Number(item.price) : (sDoc ? Number(sDoc.price) : 0),
         duration: sDuration
       });
     }
@@ -822,15 +968,30 @@ router.post('/appointments', sensitiveActionLimiter, requireIdempotency, require
     totalDuration = Number(req.body.duration) || 30;
   }
 
-  const appointmentDate = req.body.date ? new Date(req.body.date) : new Date();
   const appointmentTime = req.body.time || '10:00';
+  const rawDateInput = req.body.date || getBusinessNow().dateStr;
+  const futureCheck = validateFutureOrPresentSlot(rawDateInput, appointmentTime);
+  if (!futureCheck.valid) {
+    return res.status(400).json({
+      success: false,
+      message: futureCheck.message
+    });
+  }
+
+  const appointmentDate = new Date(rawDateInput);
+  if (isNaN(appointmentDate.getTime())) {
+    return res.status(400).json({
+      success: false,
+      message: 'Invalid appointment date format.'
+    });
+  }
 
   const dayStart = new Date(appointmentDate);
   dayStart.setHours(0, 0, 0, 0);
   const dayEnd = new Date(appointmentDate);
   dayEnd.setHours(23, 59, 59, 999);
 
-  const dateStr = getDateString(req.body.date || appointmentDate);
+  const dateStr = futureCheck.dateStr;
 
   // Critical Section: Combined In-Memory Lock (for single process) + Distributed MongoDB Unique Index (for multi-instance)
   const lockKey = `${targetSalonId}:${finalStaffId}:${dateStr}`;
@@ -930,26 +1091,68 @@ router.put('/appointments/:id', sensitiveActionLimiter, requireIdempotency, requ
   if (!existingAppt) return res.status(404).json({ success: false, message: 'Appointment not found' });
 
   const targetStaffId = req.body.staffId || existingAppt.staffId;
-  const targetDate = req.body.date ? new Date(req.body.date) : existingAppt.date;
+  if (req.body.staffId && String(req.body.staffId) !== String(existingAppt.staffId)) {
+    if (!mongoose.Types.ObjectId.isValid(req.body.staffId)) {
+      return res.status(400).json({ success: false, message: 'Invalid staff ID' });
+    }
+    const targetStaffDoc = await models.Staff.findOne({ _id: req.body.staffId, salonId: existingAppt.salonId });
+    if (!targetStaffDoc) {
+      return res.status(400).json({ success: false, message: 'Staff member not found or does not belong to this salon' });
+    }
+    if (targetStaffDoc.status === 'Inactive') {
+      return res.status(400).json({ success: false, message: 'Cannot reassign an appointment to an inactive staff member.' });
+    }
+  }
+
+  const existingDateStr = getDateString(existingAppt.date);
+  const targetDateInput = req.body.date || existingAppt.date;
+  const targetDate = new Date(targetDateInput);
+  if (isNaN(targetDate.getTime())) {
+    return res.status(400).json({ success: false, message: 'Invalid appointment date format.' });
+  }
   const targetTime = req.body.time || existingAppt.time;
   const targetDuration = Number(req.body.duration) || existingAppt.duration || 30;
+  const newStatus = req.body.status || existingAppt.status;
+  const targetDateStr = getDateString(targetDateInput);
+
+  const isDateOrTimeChanged =
+    (req.body.date !== undefined && targetDateStr !== existingDateStr) ||
+    (req.body.time !== undefined && String(req.body.time).trim() !== String(existingAppt.time).trim());
+  const isReactivatingTerminal =
+    ['Completed', 'Cancelled'].includes(existingAppt.status) &&
+    ['Scheduled', 'Confirmed', 'In Progress'].includes(newStatus);
+
+  if ((isDateOrTimeChanged || isReactivatingTerminal) && ['Scheduled', 'Confirmed', 'In Progress'].includes(newStatus)) {
+    const futureCheck = validateFutureOrPresentSlot(targetDateInput, targetTime);
+    if (!futureCheck.valid) {
+      return res.status(400).json({ success: false, message: futureCheck.message });
+    }
+  }
 
   const dayStart = new Date(targetDate);
   dayStart.setHours(0, 0, 0, 0);
   const dayEnd = new Date(targetDate);
   dayEnd.setHours(23, 59, 59, 999);
 
-  const dateStr = getDateString(req.body.date || existingAppt.date);
+  const dateStr = targetDateStr || existingDateStr;
   const lockKey = `${existingAppt.salonId}:${targetStaffId}:${dateStr}`;
 
   return await appointmentLockManager.acquire(lockKey, async () => {
-    const newStatus = req.body.status || existingAppt.status;
     const isBlockingStatus = ['Scheduled', 'Confirmed', 'In Progress'].includes(newStatus);
 
     if (newStatus === 'Cancelled') {
-      // Release slot reservations immediately upon cancellation
+      // Release slot reservations immediately upon cancellation and record cancellation audit fields
       await models.SlotReservation.deleteMany({ appointmentId: existingAppt._id });
-    } else if (isBlockingStatus && (req.body.date || req.body.time || req.body.staffId || req.body.duration)) {
+      if (!existingAppt.cancelledAt) {
+        req.body.cancelledAt = new Date();
+      }
+      if (!existingAppt.cancelledBy) {
+        req.body.cancelledBy = req.user.name || req.user.email || String(req.user._id);
+      }
+      if (!req.body.cancellationReason && !existingAppt.cancellationReason) {
+        req.body.cancellationReason = 'Cancelled';
+      }
+    } else if (isBlockingStatus && (req.body.date || req.body.time || req.body.staffId || req.body.duration || isReactivatingTerminal)) {
       // In-process check against other active appointments
       const activeAppts = await models.Appointment.find({
         _id: { $ne: existingAppt._id }, // Exclude self
@@ -1116,9 +1319,15 @@ router.put('/appointments/:id', sensitiveActionLimiter, requireIdempotency, requ
 }, 'Failed to update appointment'));
 
 router.delete('/appointments/:id', requirePermission('appointments.cancel'), validateObjectId, safeHandler(async (req, res) => {
+  const cancellationReason = (req.body && req.body.cancellationReason) || req.query?.reason || 'Cancelled';
   const appointment = await models.Appointment.findOneAndUpdate(
     { _id: req.params.id, ...req.tenantFilter },
-    { status: 'Cancelled' },
+    {
+      status: 'Cancelled',
+      cancelledAt: new Date(),
+      cancelledBy: req.user.name || req.user.email || String(req.user._id),
+      cancellationReason
+    },
     { returnDocument: 'after' }
   );
   if (!appointment) return res.status(404).json({ success: false, message: 'Appointment not found' });
@@ -1998,7 +2207,7 @@ router.post('/invoices', sensitiveActionLimiter, requireIdempotency, requirePerm
       }
 
       const qty = Math.max(1, Number(item.quantity) || 1);
-      const price = Number(item.price) || (s ? Number(s.price) : 0) || 0;
+      const price = (item.price !== undefined && item.price !== null && item.price !== '') ? Number(item.price) : (s ? Number(s.price) : 0);
       const name = item.name || (s ? s.name : 'Salon Service');
 
       serviceItems.push({

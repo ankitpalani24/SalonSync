@@ -6,6 +6,7 @@ import {
   Camera, Upload, Edit3
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { getTodayDateStr, isPastDateTime } from '../utils/dateValidation';
 
 const PublicSalonProfile = ({ setActivePage }) => {
   const { getPublicSalonProfile, addAppointment, addReview, addToast, updateSalonDetails, currentUser } = useApp();
@@ -132,20 +133,26 @@ const PublicSalonProfile = ({ setActivePage }) => {
       addToast('Please fill in your name, phone number, and selected service.', 'warning');
       return;
     }
+    if (isPastDateTime(bookingDate, bookingTime)) {
+      addToast('Cannot book an appointment for a past date or time.', 'error');
+      return;
+    }
 
-    await addAppointment({
+    const res = await addAppointment({
       clientName,
       clientPhone,
       services: [{ serviceId: bookingService._id, name: bookingService.name, price: bookingService.price }],
-      staffId: bookingStaff || (staff[0] ? staff[0]._id : null),
+      staffId: bookingStaff || (staff.find(st => st.status !== 'Inactive')?._id || null),
       date: bookingDate,
       time: bookingTime,
-      status: 'Confirmed'
+      status: 'Scheduled'
     });
 
-    setShowBookingModal(false);
-    setBookingService(null);
-    addToast(`🎉 Appointment booked successfully for ${clientName} on ${bookingDate} at ${bookingTime}!`, 'success');
+    if (res && res.success) {
+      setShowBookingModal(false);
+      setBookingService(null);
+      addToast(`Appointment booked successfully for ${clientName} on ${bookingDate} at ${bookingTime}!`, 'success');
+    }
   };
 
   // Handle Review Submit
@@ -637,7 +644,7 @@ const PublicSalonProfile = ({ setActivePage }) => {
               <div className="grid-2-cols">
                 <div className="form-group">
                   <label>Preferred Date *</label>
-                  <input type="date" required className="form-control" value={bookingDate} onChange={(e) => setBookingDate(e.target.value)} />
+                  <input type="date" required min={getTodayDateStr()} className="form-control" value={bookingDate} onChange={(e) => setBookingDate(e.target.value)} />
                 </div>
                 <div className="form-group">
                   <label>Preferred Time Slot *</label>
@@ -649,7 +656,7 @@ const PublicSalonProfile = ({ setActivePage }) => {
                 <label>Preferred Stylist (Optional)</label>
                 <select value={bookingStaff} onChange={(e) => setBookingStaff(e.target.value)} className="form-control">
                   <option value="">Any Available Stylist</option>
-                  {(staff || []).map(st => (
+                  {(staff || []).filter(st => st.status !== 'Inactive').map(st => (
                     <option key={st._id} value={st._id}>{st.name} ({st.specializations ? st.specializations[0] : 'Stylist'})</option>
                   ))}
                 </select>

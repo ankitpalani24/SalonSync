@@ -161,7 +161,7 @@ describe('SalonSync High-Concurrency Mixed Load & Stress Benchmark Suite', () =>
             customerId: customer._id,
             staffId: index % 2 === 0 ? staff1._id : staff2._id,
             branchId,
-            date: '2026-11-25',
+            date: new Date(Date.now() + 3 * 86400000).toISOString().split('T')[0],
             time: timeStr,
             duration: 15
           });

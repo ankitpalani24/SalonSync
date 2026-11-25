@@ -136,7 +136,7 @@ describe('SalonSync Appointment Lifecycle - 12 Acceptance Cases', () => {
 
   // CASE 4: Cancelled appointment: Slot becomes available according to existing reservation logic
   test('CASE 4: Cancelled appointment releases SlotReservation so the slot becomes re-bookable', async () => {
-    const dateStr = '2026-10-02';
+    const dateStr = new Date(Date.now() + 3 * 86400000).toISOString().split('T')[0];
     const apptDate = new Date(`${dateStr}T00:00:00.000Z`);
 
     // 1. Book first appointment at 14:00

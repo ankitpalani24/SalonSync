@@ -62,7 +62,7 @@ const Inventory = () => {
     (log.staffName && log.staffName.toLowerCase().includes(searchTerm.toLowerCase()))
   );
 
-  const handleProductSubmit = (e) => {
+  const handleProductSubmit = async (e) => {
     e.preventDefault();
     const payload = {
       name: prodName,
@@ -79,15 +79,15 @@ const Inventory = () => {
       expiryDate: prodExpiryDate || null
     };
 
-    if (editingProduct) {
-      updateProduct(editingProduct._id, payload);
-    } else {
-      addProduct(payload);
-    }
+    const res = editingProduct
+      ? await updateProduct(editingProduct._id, payload)
+      : await addProduct(payload);
 
-    setShowProdModal(false);
-    setEditingProduct(null);
-    resetProductForm();
+    if (res) {
+      setShowProdModal(false);
+      setEditingProduct(null);
+      resetProductForm();
+    }
   };
 
   const resetProductForm = () => {
@@ -143,11 +143,13 @@ const Inventory = () => {
     setShowStockAdjustModal(true);
   };
 
-  const handleStockAdjustSubmit = (e) => {
+  const handleStockAdjustSubmit = async (e) => {
     e.preventDefault();
     const delta = adjustAction === 'in' ? Number(adjustQty) : -Number(adjustQty);
-    updateProductQuantity(selectedProd._id, delta);
-    setShowStockAdjustModal(false);
+    const res = await updateProductQuantity(selectedProd._id, delta, 'Manual inventory adjustment');
+    if (res) {
+      setShowStockAdjustModal(false);
+    }
   };
 
   return (

@@ -209,7 +209,7 @@ describe('SalonSync API Idempotency & Distributed Deduplication Suite', () => {
       customerId: customerA._id,
       staffId: staffA._id,
       branchId: branchA._id,
-      date: '2026-11-20',
+      date: new Date(Date.now() + 5 * 86400000).toISOString().split('T')[0],
       time: '14:00',
       duration: 30
     };

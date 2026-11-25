@@ -116,6 +116,9 @@ const AppointmentSchema = new mongoose.Schema({
     enum: ['Scheduled', 'Confirmed', 'In Progress', 'Completed', 'Cancelled'], 
     default: 'Scheduled' 
   },
+  cancellationReason: { type: String },
+  cancelledAt: { type: Date },
+  cancelledBy: { type: String },
   inventoryDeducted: { type: Boolean, default: false },
 }, { timestamps: true });
 

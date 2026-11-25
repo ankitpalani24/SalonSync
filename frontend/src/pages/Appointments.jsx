@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   ChevronLeft, ChevronRight, Plus, Calendar as CalendarIcon, Clock,
   User, Check, X, Search, Filter, RefreshCw, AlertCircle,
@@ -6,6 +6,7 @@ import {
   Repeat, Layers, Award, UserPlus, CheckSquare, Square, Info, ShieldCheck
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { getTodayDateStr, getCurrentMinutes, isPastDateStr, isPastDateTime } from '../utils/dateValidation';
 
 // ─── SERVICE COLOR PALETTE ENGINE ───────────────────────────────────────────
 const SERVICE_COLORS = [
@@ -99,10 +100,12 @@ const Appointments = ({ setActivePage, setSelectedApptForCheckout }) => {
     const bid = typeof s.branchId === 'object' ? s.branchId?._id : s.branchId;
     return !bid || String(bid) === String(currentBranch._id);
   });
+  const activeStaffMembers = staffMembers.filter(s => s.status !== 'Inactive');
   const invoices = tenantFilter(db.invoices || []);
   const attendanceList = tenantFilter(db.attendance || []);
 
   const customerProfile = currentUser?.role === 'CLIENT' ? (db.customers || []).find(c => c.email === currentUser.email) : null;
+  const todayStr = getTodayDateStr();
 
   // View States
   const [viewType, setViewType] = useState('week'); // Default to week view
@@ -111,7 +114,7 @@ const Appointments = ({ setActivePage, setSelectedApptForCheckout }) => {
   // Search & Filters
   const [searchQuery, setSearchQuery] = useState('');
   const [staffFilter, setStaffFilter] = useState('ALL');
-  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [statusFilter, setStatusFilter] = useState('ACTIVE');
   const [serviceFilter, setServiceFilter] = useState('ALL');
 
   // Modals & Drag State
@@ -119,6 +122,7 @@ const Appointments = ({ setActivePage, setSelectedApptForCheckout }) => {
   const [showDetailModal, setShowDetailModal] = useState(false);
   const [selectedAppt, setSelectedAppt] = useState(null);
   const [draggedApptId, setDraggedApptId] = useState(null);
+  const [isBooking, setIsBooking] = useState(false);
 
   // ─── 6-STEP BOOKING WIZARD STATE ───────────────────────────────────────────
   const [wizardStep, setWizardStep] = useState(1); // Steps 1 to 6
@@ -128,7 +132,7 @@ const Appointments = ({ setActivePage, setSelectedApptForCheckout }) => {
   const [walkinPhone, setWalkinPhone] = useState('');
   const [selectedServices, setSelectedServices] = useState([]); // Array of service IDs
   const [selectedStaffId, setSelectedStaffId] = useState('');
-  const [bookingDate, setBookingDate] = useState(formatDateStr(new Date()));
+  const [bookingDate, setBookingDate] = useState(todayStr);
   const [selectedTimeSlot, setSelectedTimeSlot] = useState('');
   const [recurringFrequency, setRecurringFrequency] = useState('NONE'); // NONE, WEEKLY, BIWEEKLY, MONTHLY
 
@@ -140,8 +144,14 @@ const Appointments = ({ setActivePage, setSelectedApptForCheckout }) => {
       return [];
     }
 
+    if (isPastDateStr(bookingDate)) {
+      return [];
+    }
+
     const staffId = selectedStaffId;
     const dateStr = bookingDate;
+    const isToday = dateStr === getTodayDateStr();
+    const nowMinutes = isToday ? getCurrentMinutes() : -1;
 
     // Check Staff Leave / Attendance
     const staffAtt = attendanceList.find(a => {
@@ -202,6 +212,10 @@ const Appointments = ({ setActivePage, setSelectedApptForCheckout }) => {
         continue;
       }
 
+      if (isToday && slotStart <= nowMinutes) {
+        continue;
+      }
+
       const hasOverlap = busyRanges.some(b => (slotStart < b.end && slotEnd > b.start));
       if (!hasOverlap) {
         slots.push(minutesToTimeStr(slotStart));
@@ -210,6 +224,14 @@ const Appointments = ({ setActivePage, setSelectedApptForCheckout }) => {
 
     return slots;
   }, [bookingDate, selectedServices, selectedStaffId, appointments, attendanceList, services]);
+
+  useEffect(() => {
+    if (selectedTimeSlot && !availableTimeSlots.includes(selectedTimeSlot)) {
+      setSelectedTimeSlot(availableTimeSlots[0] || '');
+    } else if (!selectedTimeSlot && availableTimeSlots.length > 0) {
+      setSelectedTimeSlot(availableTimeSlots[0]);
+    }
+  }, [availableTimeSlots]);
 
   // Aggregate selected services totals
   const selectedServicesTotals = useMemo(() => {
@@ -356,16 +378,32 @@ const Appointments = ({ setActivePage, setSelectedApptForCheckout }) => {
     const targetAppt = db.appointments.find(a => String(a._id) === String(apptId));
     if (!targetAppt) return;
 
+    if (['Completed', 'Cancelled'].includes(targetAppt.status)) {
+      addToast(`Cannot reschedule a ${targetAppt.status.toLowerCase()} appointment.`, 'warning');
+      setDraggedApptId(null);
+      return;
+    }
+
+    const finalDate = targetDateStr || formatDateStr(targetAppt.date);
+    const finalTime = targetTime || targetAppt.time;
+    if (isPastDateTime(finalDate, finalTime)) {
+      addToast('Cannot reschedule an appointment to a past date or time.', 'error');
+      setDraggedApptId(null);
+      return;
+    }
+
     const updatePayload = {};
     if (targetDateStr) updatePayload.date = targetDateStr;
     if (targetTime) updatePayload.time = targetTime;
     if (targetStaffId) updatePayload.staffId = targetStaffId;
 
     if (Object.keys(updatePayload).length > 0) {
-      await updateAppointment(apptId, updatePayload);
-      const cust = resolveCustomer(targetAppt);
-      const custName = cust ? cust.name : 'Walk-in';
-      addToast(`Rescheduled ${custName}'s appointment to ${updatePayload.date || targetAppt.date} at ${updatePayload.time || targetAppt.time}`, 'success');
+      const res = await updateAppointment(apptId, updatePayload);
+      if (res && res.success) {
+        const cust = resolveCustomer(targetAppt);
+        const custName = cust ? cust.name : 'Walk-in';
+        addToast(`Rescheduled ${custName}'s appointment to ${updatePayload.date || formatDateStr(targetAppt.date)} at ${updatePayload.time || targetAppt.time}`, 'success');
+      }
     }
     setDraggedApptId(null);
   };
@@ -374,15 +412,26 @@ const Appointments = ({ setActivePage, setSelectedApptForCheckout }) => {
   // WIZARD BOOKING HANDLERS
   // ────────────────────────────────────────────────────────────────────────────
   const handleOpenWizard = (presetDateStr, presetTime, presetStaffId) => {
+    const today = getTodayDateStr();
+    if (presetDateStr && isPastDateStr(presetDateStr)) {
+      addToast('Cannot book appointments on past dates.', 'error');
+      return;
+    }
+    if (presetDateStr && presetTime && isPastDateTime(presetDateStr, presetTime)) {
+      addToast('Cannot book a time slot that has already passed today.', 'error');
+      return;
+    }
+
+    const defaultDate = presetDateStr || (isPastDateStr(formatDateStr(currentDate)) ? today : formatDateStr(currentDate));
     setWizardStep(1);
     setBookingCustType('registered');
     setSelectedCustId(customers[0]?._id || '');
     setWalkinName('');
     setWalkinPhone('');
     setSelectedServices(services[0]?._id ? [services[0]._id] : []);
-    setSelectedStaffId(presetStaffId || staffMembers[0]?._id || '');
-    setBookingDate(presetDateStr || formatDateStr(currentDate));
-    setSelectedTimeSlot(presetTime || '10:00');
+    setSelectedStaffId(presetStaffId || activeStaffMembers[0]?._id || '');
+    setBookingDate(defaultDate);
+    setSelectedTimeSlot(presetTime || '');
     setRecurringFrequency('NONE');
     setShowWizardModal(true);
   };
@@ -399,96 +448,111 @@ const Appointments = ({ setActivePage, setSelectedApptForCheckout }) => {
   };
 
   const handleConfirmWizardBooking = async () => {
-    let custId = selectedCustId;
-    let isWalkin = false;
-    let custName = '';
-
-    if (bookingCustType === 'walkin' || (!selectedCustId && walkinName)) {
-      if (!walkinName.trim()) {
-        addToast('Please enter walk-in customer name', 'warning');
-        return;
-      }
-      isWalkin = true;
-      custName = walkinName.trim();
-      if (addCustomer) {
-        const newCust = await addCustomer({ name: `${walkinName.trim()} (Walk-in)`, phone: walkinPhone || 'Walk-in' });
-        if (newCust && newCust._id) custId = newCust._id;
-      }
-    } else if (selectedCustId) {
-      const existingCust = customers.find(c => String(c._id) === String(selectedCustId));
-      if (existingCust) custName = existingCust.name;
-    }
-
-    const staffIdToUse = selectedStaffId || (staffMembers[0] ? staffMembers[0]._id : null);
-    const staffMemberObj = staffMembers.find(s => String(s._id) === String(staffIdToUse));
-
-    const selectedServiceIds = selectedServices.length > 0 ? selectedServices : (services[0]?._id ? [services[0]._id] : []);
-    const selectedServiceObjs = selectedServiceIds.map(id => {
-      const srv = services.find(s => String(s._id) === String(id));
-      return {
-        serviceId: srv ? srv._id : id,
-        name: srv ? srv.name : 'Treatment',
-        price: srv ? srv.price : 0
-      };
-    });
-
-    const branchIdToUse = currentBranch ? currentBranch._id : (currentUser?.branchId || null);
-
-    // Primary Appointment
-    const result = await addAppointment({
-      customerId: custId || null,
-      customerName: custName || 'Walk-in Client',
-      services: selectedServiceObjs,
-      staffId: staffIdToUse,
-      staffName: staffMemberObj ? staffMemberObj.name : 'Senior Stylist',
-      branchId: branchIdToUse,
-      date: bookingDate,
-      time: selectedTimeSlot,
-      status: 'Scheduled',
-      isWalkin
-    });
-
-    if (result && result.success === false && result.message) {
-      addToast(result.message, 'error');
+    if (isBooking) return;
+    if (isPastDateTime(bookingDate, selectedTimeSlot)) {
+      addToast('Cannot book an appointment for a past date or time.', 'error');
       return;
     }
 
-    // Handle Recurring Bookings (Weekly, Bi-weekly, Monthly)
-    if (recurringFrequency !== 'NONE') {
-      const recurringCount = 3; // Schedule 3 upcoming recurring visits
-      let baseDate = new Date(bookingDate);
+    setIsBooking(true);
+    try {
+      let custId = selectedCustId;
+      let isWalkin = false;
+      let custName = '';
 
-      for (let i = 1; i <= recurringCount; i++) {
-        const nextDate = new Date(baseDate);
-        if (recurringFrequency === 'WEEKLY') {
-          nextDate.setDate(baseDate.getDate() + 7 * i);
-        } else if (recurringFrequency === 'BIWEEKLY') {
-          nextDate.setDate(baseDate.getDate() + 14 * i);
-        } else if (recurringFrequency === 'MONTHLY') {
-          nextDate.setMonth(baseDate.getMonth() + i);
+      if (bookingCustType === 'walkin' || (!selectedCustId && walkinName)) {
+        if (!walkinName.trim()) {
+          addToast('Please enter walk-in customer name', 'warning');
+          return;
         }
-
-        const nextDateStr = formatDateStr(nextDate);
-        await addAppointment({
-          customerId: custId || null,
-          customerName: custName || 'Walk-in Client',
-          services: selectedServiceObjs,
-          staffId: staffIdToUse,
-          staffName: staffMemberObj ? staffMemberObj.name : 'Senior Stylist',
-          branchId: branchIdToUse,
-          date: nextDateStr,
-          time: selectedTimeSlot,
-          status: 'Scheduled',
-          isWalkin,
-          isRecurring: true
-        });
+        isWalkin = true;
+        custName = walkinName.trim();
+        if (addCustomer) {
+          const newCust = await addCustomer({ name: `${walkinName.trim()} (Walk-in)`, phone: walkinPhone.trim() || 'Walk-in' });
+          if (!newCust || !newCust._id) {
+            return;
+          }
+          custId = newCust._id;
+        }
+      } else if (selectedCustId) {
+        const existingCust = customers.find(c => String(c._id) === String(selectedCustId));
+        if (existingCust) custName = existingCust.name;
       }
-      addToast(`Booked primary appointment + ${recurringCount} recurring ${recurringFrequency.toLowerCase()} sessions`, 'success');
-    } else {
-      addToast(`Appointment confirmed for ${bookingDate} at ${selectedTimeSlot}`, 'success');
-    }
 
-    setShowWizardModal(false);
+      const staffIdToUse = selectedStaffId || (activeStaffMembers[0] ? activeStaffMembers[0]._id : null);
+      const staffMemberObj = activeStaffMembers.find(s => String(s._id) === String(staffIdToUse));
+
+      const selectedServiceIds = selectedServices.length > 0 ? selectedServices : (services[0]?._id ? [services[0]._id] : []);
+      const selectedServiceObjs = selectedServiceIds.map(id => {
+        const srv = services.find(s => String(s._id) === String(id));
+        return {
+          serviceId: srv ? srv._id : id,
+          name: srv ? srv.name : 'Treatment',
+          price: srv ? srv.price : 0
+        };
+      });
+
+      const branchIdToUse = currentBranch ? currentBranch._id : (currentUser?.branchId || null);
+
+      // Primary Appointment
+      const result = await addAppointment({
+        customerId: custId || null,
+        customerName: custName || 'Walk-in Client',
+        services: selectedServiceObjs,
+        staffId: staffIdToUse,
+        staffName: staffMemberObj ? staffMemberObj.name : 'Senior Stylist',
+        branchId: branchIdToUse,
+        date: bookingDate,
+        time: selectedTimeSlot,
+        status: 'Scheduled',
+        isWalkin
+      });
+
+      if (!result || result.success === false) {
+        return;
+      }
+
+      // Handle Recurring Bookings (Weekly, Bi-weekly, Monthly)
+      if (recurringFrequency !== 'NONE') {
+        const recurringCount = 3;
+        const baseDate = new Date(bookingDate);
+        let bookedCount = 0;
+
+        for (let i = 1; i <= recurringCount; i++) {
+          const nextDate = new Date(baseDate);
+          if (recurringFrequency === 'WEEKLY') {
+            nextDate.setDate(baseDate.getDate() + 7 * i);
+          } else if (recurringFrequency === 'BIWEEKLY') {
+            nextDate.setDate(baseDate.getDate() + 14 * i);
+          } else if (recurringFrequency === 'MONTHLY') {
+            nextDate.setMonth(baseDate.getMonth() + i);
+          }
+
+          const nextDateStr = formatDateStr(nextDate);
+          const recRes = await addAppointment({
+            customerId: custId || null,
+            customerName: custName || 'Walk-in Client',
+            services: selectedServiceObjs,
+            staffId: staffIdToUse,
+            staffName: staffMemberObj ? staffMemberObj.name : 'Senior Stylist',
+            branchId: branchIdToUse,
+            date: nextDateStr,
+            time: selectedTimeSlot,
+            status: 'Scheduled',
+            isWalkin,
+            isRecurring: true
+          });
+          if (recRes && recRes.success) bookedCount++;
+        }
+        addToast(`Booked primary appointment + ${bookedCount} recurring ${recurringFrequency.toLowerCase()} sessions`, 'success');
+      } else {
+        addToast(`Appointment confirmed for ${bookingDate} at ${selectedTimeSlot}`, 'success');
+      }
+
+      setShowWizardModal(false);
+    } finally {
+      setIsBooking(false);
+    }
   };
 
   // ────────────────────────────────────────────────────────────────────────────
@@ -501,10 +565,19 @@ const Appointments = ({ setActivePage, setSelectedApptForCheckout }) => {
   };
 
   const handleStatusChange = async (newStatus) => {
-    if (!selectedAppt) return;
-    await updateAppointmentStatus(selectedAppt._id, newStatus);
-    setSelectedAppt(prev => ({ ...prev, status: newStatus }));
-    addToast(`Status updated to ${newStatus}`, 'info');
+    if (!selectedAppt || selectedAppt.status === newStatus) return;
+    if (['Completed', 'Cancelled'].includes(selectedAppt.status)) {
+      addToast(`Appointment is already ${selectedAppt.status} and remains archived in history.`, 'warning');
+      return;
+    }
+    const res = await updateAppointmentStatus(selectedAppt._id, newStatus);
+    if (res && res.success) {
+      setSelectedAppt(prev => ({ ...prev, status: newStatus }));
+      addToast(`Status updated to ${newStatus}`, 'info');
+      if (newStatus === 'Cancelled' && statusFilter === 'ACTIVE') {
+        setShowDetailModal(false);
+      }
+    }
   };
 
   const handleProceedToCheckout = () => {
@@ -564,7 +637,6 @@ const Appointments = ({ setActivePage, setSelectedApptForCheckout }) => {
 
   const weekDates = useMemo(() => getWeekDates(currentDate), [currentDate]);
   const monthCells = useMemo(() => getMonthCells(currentDate), [currentDate]);
-  const todayStr = formatDateStr(new Date());
 
   // ════════════════════════════════════════════════════════════════════════════
   // RENDER APPOINTMENT CARD COMPONENT
@@ -1138,7 +1210,7 @@ const Appointments = ({ setActivePage, setSelectedApptForCheckout }) => {
                     value={selectedStaffId}
                     onChange={e => setSelectedStaffId(e.target.value)}
                   >
-                    {staffMembers.map(st => (
+                    {activeStaffMembers.map(st => (
                       <option key={st._id} value={st._id}>
                         {st.name} ({st.role}) — ⭐ {st.rating || 5.0} Rating
                       </option>
@@ -1169,14 +1241,30 @@ const Appointments = ({ setActivePage, setSelectedApptForCheckout }) => {
                     type="date"
                     className="form-control"
                     required
+                    min={todayStr}
                     value={bookingDate}
                     onChange={e => setBookingDate(e.target.value)}
                   />
+                  {bookingDate && isPastDateStr(bookingDate) && (
+                    <div style={{ color: '#e74c3c', fontSize: '0.8rem', marginTop: '0.4rem' }}>
+                      Past dates cannot be booked. Please select today ({todayStr}) or a future date.
+                    </div>
+                  )}
                 </div>
 
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '1.5rem' }}>
                   <button className="outline-btn" onClick={() => setWizardStep(3)}>← Back</button>
-                  <button className="gold-btn" disabled={!bookingDate} onClick={() => setWizardStep(5)}>
+                  <button
+                    className="gold-btn"
+                    disabled={!bookingDate || isPastDateStr(bookingDate)}
+                    onClick={() => {
+                      if (isPastDateStr(bookingDate)) {
+                        addToast('Cannot book appointments on past dates.', 'error');
+                        return;
+                      }
+                      setWizardStep(5);
+                    }}
+                  >
                     Next: View Real Available Slots →
                   </button>
                 </div>
@@ -1263,8 +1351,8 @@ const Appointments = ({ setActivePage, setSelectedApptForCheckout }) => {
 
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <button className="outline-btn" onClick={() => setWizardStep(5)}>← Back</button>
-                  <button className="gold-btn" onClick={handleConfirmWizardBooking}>
-                    ✓ Confirm Booking
+                  <button className="gold-btn" disabled={isBooking} onClick={handleConfirmWizardBooking}>
+                    {isBooking ? 'Booking...' : '✓ Confirm Booking'}
                   </button>
                 </div>
               </div>
@@ -1315,7 +1403,7 @@ const Appointments = ({ setActivePage, setSelectedApptForCheckout }) => {
 
                 <div className="gcal-detail-row">
                   <span className="gcal-detail-label">Schedule:</span>
-                  <strong style={{ color: 'var(--gold-primary)' }}>{selectedAppt.date} at {selectedAppt.time} ({duration})</strong>
+                  <strong style={{ color: 'var(--gold-primary)' }}>{formatDateStr(selectedAppt.date)} at {selectedAppt.time} ({duration})</strong>
                 </div>
 
                 <div className="gcal-detail-row">
@@ -1330,20 +1418,33 @@ const Appointments = ({ setActivePage, setSelectedApptForCheckout }) => {
                   </div>
                 )}
 
+                {selectedAppt.status === 'Cancelled' && (selectedAppt.cancellationReason || selectedAppt.cancelledBy) && (
+                  <div className="gcal-detail-row">
+                    <span className="gcal-detail-label">Cancellation Info:</span>
+                    <span style={{ color: '#e74c3c' }}>
+                      {selectedAppt.cancellationReason || 'Cancelled'}{selectedAppt.cancelledBy ? ` by ${selectedAppt.cancelledBy}` : ''}
+                    </span>
+                  </div>
+                )}
+
                 {/* Status Switcher */}
                 {currentUser?.role !== 'CLIENT' && (
                   <div className="gcal-status-section">
                     <label>Update Appointment Status:</label>
                     <div className="gcal-status-btns">
-                      {['Scheduled', 'Confirmed', 'In Progress', 'Completed', 'Cancelled'].map(st => (
-                        <button
-                          key={st}
-                          className={`gcal-status-btn ${selectedAppt.status === st ? 'active' : ''}`}
-                          onClick={() => handleStatusChange(st)}
-                        >
-                          {st}
-                        </button>
-                      ))}
+                      {['Scheduled', 'Confirmed', 'In Progress', 'Completed', 'Cancelled'].map(st => {
+                        const isTerminal = ['Completed', 'Cancelled'].includes(selectedAppt.status);
+                        return (
+                          <button
+                            key={st}
+                            disabled={isTerminal && selectedAppt.status !== st}
+                            className={`gcal-status-btn ${selectedAppt.status === st ? 'active' : ''}`}
+                            onClick={() => handleStatusChange(st)}
+                          >
+                            {st}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 )}

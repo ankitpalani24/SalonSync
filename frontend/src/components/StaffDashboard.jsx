@@ -5,6 +5,7 @@ import {
   ThumbsUp, Target, ShieldCheck, Zap, ArrowUpRight
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { formatLocalDateStr } from '../utils/dateValidation';
 
 // ─── PERFORMANCE SCORE CIRCULAR GAUGE SVG ────────────────────────────────────
 const PerformanceGauge = ({ score = 96 }) => {
@@ -143,17 +144,21 @@ const StaffDashboard = ({ setActivePage }) => {
   const startOfMonthStr = new Date(new Date().getFullYear(), new Date().getMonth(), 1).toLocaleDateString('en-CA');
 
   // Scoped Data Collections
-  const myAppointments = db.appointments.filter(a => String(a.staffId) === String(staffId));
-  const todayActiveAppts = myAppointments.filter(a => a.date === today && ['Scheduled', 'Confirmed', 'In Progress'].includes(a.status));
-  const completedToday = myAppointments.filter(a => a.date === today && a.status === 'Completed').length;
-  const monthAppts = myAppointments.filter(a => a.date >= startOfMonthStr);
+  const myAppointments = (db.appointments || []).filter(a => {
+    const sid = typeof a.staffId === 'object' ? a.staffId?._id : a.staffId;
+    return String(sid) === String(staffId);
+  });
+  const todayAppts = myAppointments.filter(a => formatLocalDateStr(a.date) === today);
+  const todayActiveAppts = todayAppts.filter(a => ['Scheduled', 'Confirmed', 'In Progress'].includes(a.status));
+  const completedToday = todayAppts.filter(a => a.status === 'Completed').length;
+  const monthAppts = myAppointments.filter(a => formatLocalDateStr(a.date) >= startOfMonthStr);
   const completedMonth = monthAppts.filter(a => a.status === 'Completed').length;
 
-  const myInvoices = db.invoices.filter(i => {
+  const myInvoices = (db.invoices || []).filter(i => {
     const sid = typeof i.staffId === 'object' ? i.staffId?._id : i.staffId;
     return String(sid) === String(staffId);
   });
-  const myInvoicesMonth = myInvoices.filter(i => i.createdAt && i.createdAt >= startOfMonthStr);
+  const myInvoicesMonth = myInvoices.filter(i => i.createdAt && formatLocalDateStr(i.createdAt) >= startOfMonthStr);
 
   // Commission Calculations
   const getCommissionForInvoice = (inv) => {
@@ -167,17 +172,31 @@ const StaffDashboard = ({ setActivePage }) => {
   };
 
   const monthlyCommission = myInvoicesMonth.reduce((sum, inv) => sum + getCommissionForInvoice(inv), 0);
-  const baseSalary = myStaff?.salary || 30000;
+  const baseSalary = myStaff?.salary || 0;
   const totalMonthlyEarnings = baseSalary + monthlyCommission;
 
   // Attendance Metrics
-  const myAttendance = (db.attendance || []).filter(att => String(att.staffId) === String(staffId));
-  const daysPresentThisMonth = myAttendance.length > 0 ? myAttendance.length : 22;
+  const myAttendance = (db.attendance || []).filter(att => {
+    const sid = typeof att.staffId === 'object' ? att.staffId?._id : att.staffId;
+    return String(sid) === String(staffId);
+  });
+  const myMonthAttendance = myAttendance.filter(att => formatLocalDateStr(att.date || att.createdAt) >= startOfMonthStr);
+  const daysPresentThisMonth = myMonthAttendance.length;
   const totalWorkingDaysMonth = 24;
-  const totalHoursWorked = myAttendance.reduce((sum, att) => sum + (att.workingHours || 8.5), 0) || 172.5;
+  const attendancePct = Math.min(Math.round((daysPresentThisMonth / totalWorkingDaysMonth) * 100), 100);
+  const totalHoursWorked = myMonthAttendance.reduce((sum, att) => sum + (att.workingHours || 8), 0);
+  const todayAttendanceRecord = myAttendance.find(att => formatLocalDateStr(att.date || att.createdAt) === today);
+
+  // Weekly 7-day completed/scheduled treatment counts
+  const weeklyTreatmentTrend = Array.from({ length: 7 }, (_, i) => {
+    const d = new Date();
+    d.setDate(d.getDate() - (6 - i));
+    const dStr = formatLocalDateStr(d);
+    return myAppointments.filter(a => formatLocalDateStr(a.date) === dStr && a.status !== 'Cancelled').length;
+  });
 
   // Rating & Feedback
-  const ratingScore = myStaff?.rating || 4.9;
+  const ratingScore = myStaff?.rating || 0;
 
   // Performance Score (Composite score out of 100)
   const targetCompletedServices = 40;
@@ -186,39 +205,25 @@ const StaffDashboard = ({ setActivePage }) => {
   const attendanceContrib = (daysPresentThisMonth / totalWorkingDaysMonth) * 20;
   const performanceScore = Math.round(serviceScore + ratingContrib + attendanceContrib);
 
-  // Customer Reviews (Scoped feedback dataset)
-  const [reviews] = useState([
-    {
-      id: 'rev-1',
-      clientName: 'Priyanka Chopra',
-      serviceName: 'Signature Haircut & Blow Dry',
-      rating: 5,
-      date: 'Yesterday',
-      comment: `${myStaff?.name || 'Stylist'} gave me an exceptional styling session! My hair feels so silky and vibrant. Will definitely rebook!`,
-      verified: true
-    },
-    {
-      id: 'rev-2',
-      clientName: 'Deepika Padukone',
-      serviceName: '24K Gold Facial Treatment',
-      rating: 5,
-      date: '3 days ago',
-      comment: 'Very meticulous, polite, and professional. The scalp & face massage technique was ultra-relaxing.',
-      verified: true
-    },
-    {
-      id: 'rev-3',
-      clientName: 'Ranveer Singh',
-      serviceName: 'Beard Trim & Hair Spa',
-      rating: 4.8,
-      date: '1 week ago',
-      comment: 'Great eye for precision lines and styling suggestions. Top tier stylist at Luxe & Gold!',
-      verified: true
-    }
-  ]);
+  // Customer Reviews (Real feedback dataset from db.reviews)
+  const reviews = (db.reviews || [])
+    .filter(r => {
+      const rSid = typeof r.staffId === 'object' ? r.staffId?._id : r.staffId;
+      return !rSid || String(rSid) === String(staffId);
+    })
+    .slice(0, 6)
+    .map(r => ({
+      id: r._id || r.id,
+      clientName: r.customerName || 'Client',
+      serviceName: r.serviceName || 'Salon Service',
+      rating: Number(r.rating) || 5,
+      date: formatLocalDateStr(r.createdAt || r.date) || 'Recent',
+      comment: r.comment || '',
+      verified: r.status === 'Approved'
+    }));
 
   // Clock In State
-  const [isClockedIn, setIsClockedIn] = useState(true);
+  const [isClockedIn, setIsClockedIn] = useState(Boolean(todayAttendanceRecord && !todayAttendanceRecord.checkOut));
 
   const handleClockToggle = () => {
     if (isClockedIn) {
@@ -254,8 +259,12 @@ const StaffDashboard = ({ setActivePage }) => {
           <div className="staff-clock-status">
             <span className={`staff-status-dot ${isClockedIn ? 'active' : ''}`} />
             <div>
-              <div className="staff-clock-label">{isClockedIn ? 'Shift Active' : 'Shift Ended'}</div>
-              <div className="staff-clock-sub">Clocked in: 09:15 AM</div>
+              <div className="staff-clock-label">{isClockedIn ? 'Shift Active' : 'Not Clocked In'}</div>
+              <div className="staff-clock-sub">
+                {todayAttendanceRecord?.checkIn
+                  ? `Clocked in: ${new Date(todayAttendanceRecord.checkIn).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                  : `${totalHoursWorked} hrs logged this month`}
+              </div>
             </div>
           </div>
           <button
@@ -316,11 +325,11 @@ const StaffDashboard = ({ setActivePage }) => {
             <div className="dash-kpi-icon" style={{ background: 'rgba(155,89,182,0.12)', color: '#9b59b6' }}>
               <UserCheck size={20} />
             </div>
-            <span className="dash-kpi-trend up">96% On-time</span>
+            <span className="dash-kpi-trend up">{attendancePct}% Rate</span>
           </div>
           <div className="dash-kpi-value">{daysPresentThisMonth} / {totalWorkingDaysMonth} Days</div>
           <div className="dash-kpi-title">Attendance Log</div>
-          <div className="dash-kpi-subtitle">Present days this month</div>
+          <div className="dash-kpi-subtitle">{totalHoursWorked} hrs logged this month</div>
         </div>
 
         {/* 5. Ratings */}
@@ -436,12 +445,12 @@ const StaffDashboard = ({ setActivePage }) => {
               <div className="staff-prog-item">
                 <div className="staff-prog-header">
                   <span>Attendance Target (24 Days)</span>
-                  <strong>{daysPresentThisMonth} / 24 Days (92%)</strong>
+                  <strong>{daysPresentThisMonth} / {totalWorkingDaysMonth} Days ({attendancePct}%)</strong>
                 </div>
                 <div className="staff-prog-track">
                   <div
                     className="staff-prog-fill"
-                    style={{ width: '92%', background: '#3498db' }}
+                    style={{ width: `${attendancePct}%`, background: '#3498db' }}
                   />
                 </div>
               </div>
@@ -457,7 +466,7 @@ const StaffDashboard = ({ setActivePage }) => {
               <h3>Weekly Service Treatments Trend</h3>
             </div>
           </div>
-          <StaffWeeklyTrendChart data={[3, 5, 4, 7, 6, 8, 5]} />
+          <StaffWeeklyTrendChart data={weeklyTreatmentTrend} />
         </div>
 
       </div>
@@ -479,7 +488,10 @@ const StaffDashboard = ({ setActivePage }) => {
           </div>
 
           <div className="staff-reviews-list">
-            {reviews.map(rev => (
+            {reviews.length === 0 ? (
+              <div className="dash-empty-state">No client reviews recorded yet.</div>
+            ) : (
+              reviews.map(rev => (
               <div key={rev.id} className="staff-review-card">
                 <div className="staff-review-header">
                   <div className="staff-review-user">
@@ -512,7 +524,8 @@ const StaffDashboard = ({ setActivePage }) => {
                   </div>
                 )}
               </div>
-            ))}
+              ))
+            )}
           </div>
         </div>
 
