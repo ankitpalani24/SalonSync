@@ -27,60 +27,47 @@ const KpiCard = ({
   value,
   subtitle,
   icon: Icon,
-  iconColor = 'var(--olive-light)',
-  iconBg,
+  iconColor = 'var(--text-muted)',
   valueColor,
-  trend,
-  trendUp,
-  statusBadge,
-  accentBorder,
+  comparison,
+  statusTag,
+  variant = 'standard',
+  semanticState = 'default',
   delay = 0
 }) => {
-  const isNeutral = trend === 0 || trend === 0.0;
-  const resolvedBg = iconBg || 'rgba(112, 130, 56, 0.10)';
+  const cardClasses = [
+    'dash-kpi-card',
+    variant === 'featured' ? 'dash-kpi-card--featured' : '',
+    semanticState === 'warn' ? 'dash-kpi-card--warn' : '',
+    semanticState === 'danger' ? 'dash-kpi-card--danger' : '',
+  ].filter(Boolean).join(' ');
 
   return (
-    <div
-      className="dash-kpi-card"
-      style={{
-        animationDelay: `${delay}ms`,
-        borderTop: accentBorder ? `2px solid ${accentBorder}` : undefined,
-      }}
-    >
+    <div className={cardClasses} style={{ animationDelay: `${delay}ms` }}>
       <div className="dash-kpi-header">
-        <div className="dash-kpi-title">{title}</div>
-        <div
-          className="dash-kpi-icon"
-          style={{
-            background: resolvedBg,
-            color: iconColor,
-          }}
-        >
-          <Icon size={16} aria-hidden="true" />
-        </div>
+        <span className="dash-kpi-title">{title}</span>
+        {Icon && <Icon size={15} className="dash-kpi-icon-inline" style={{ color: iconColor }} aria-hidden="true" />}
       </div>
-      <div className="dash-kpi-value" style={valueColor ? { color: valueColor } : undefined}>{value}</div>
-      {(subtitle || trend !== undefined || statusBadge) && (
-        <div className="dash-kpi-footer">
-          {subtitle && <div className="dash-kpi-subtitle">{subtitle}</div>}
-          {statusBadge ? (
-            <div className={`dash-kpi-trend ${statusBadge.tone || 'neutral'}`}>
-              <span>{statusBadge.label}</span>
-            </div>
-          ) : trend !== undefined ? (
-            <div className={`dash-kpi-trend ${isNeutral ? 'neutral' : (trendUp ? 'up' : 'down')}`}>
-              {isNeutral ? (
-                <Minus size={11} aria-hidden="true" />
-              ) : trendUp ? (
-                <ArrowUp size={11} aria-hidden="true" />
-              ) : (
-                <ArrowDown size={11} aria-hidden="true" />
-              )}
-              <span>{trend > 0 ? `+${trend}%` : `${trend}%`}</span>
-            </div>
-          ) : null}
-        </div>
-      )}
+
+      <div className="dash-kpi-value" style={valueColor ? { color: valueColor } : undefined}>
+        {value}
+      </div>
+
+      <div className="dash-kpi-meta">
+        {comparison && (
+          <div className={`dash-kpi-comparison ${comparison.direction || 'neutral'}`}>
+            {comparison.direction === 'up' && <ArrowUp size={12} aria-hidden="true" />}
+            {comparison.direction === 'down' && <ArrowDown size={12} aria-hidden="true" />}
+            <span>{comparison.label}</span>
+          </div>
+        )}
+        {statusTag && (
+          <div className={`dash-kpi-status ${statusTag.tone || 'neutral'}`}>
+            <span>{statusTag.label}</span>
+          </div>
+        )}
+        {subtitle && <div className="dash-kpi-subtitle">{subtitle}</div>}
+      </div>
     </div>
   );
 };
@@ -178,10 +165,24 @@ const Dashboard = ({ setActivePage }) => {
     return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
   };
 
+  const yesterdayDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  const isYesterday = (dateVal) => {
+    if (!dateVal) return false;
+    const d = new Date(dateVal);
+    return d.getFullYear() === yesterdayDate.getFullYear() && d.getMonth() === yesterdayDate.getMonth() && d.getDate() === yesterdayDate.getDate();
+  };
+
   const isThisMonth = (dateVal) => {
     if (!dateVal) return false;
     const d = new Date(dateVal);
     return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth();
+  };
+
+  const lastMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const isLastMonth = (dateVal) => {
+    if (!dateVal) return false;
+    const d = new Date(dateVal);
+    return d.getFullYear() === lastMonthDate.getFullYear() && d.getMonth() === lastMonthDate.getMonth();
   };
 
   // ────────────────────────────────────────────────────────────────────────────
@@ -277,6 +278,23 @@ const Dashboard = ({ setActivePage }) => {
 
   // Active Memberships
   const activeMemberships = salonCustomers.filter(c => c.membershipLevel && c.membershipLevel !== 'None');
+
+  // Authentic Comparison Contexts (only derived from loaded data; never fabricated)
+  const yesterdayRevenue = branchInvoices
+    .filter(i => isYesterday(i.createdAt || i.date) && i.paymentStatus !== 'Refunded' && i.status !== 'Cancelled')
+    .reduce((sum, i) => sum + (Number(i.finalAmount) || 0), 0);
+  const revenueDeltaPct = yesterdayRevenue > 0
+    ? Number((((todayRevenue - yesterdayRevenue) / yesterdayRevenue) * 100).toFixed(1))
+    : null;
+  const todayProfitMargin = todayRevenue > 0
+    ? Number(((todayProfit / todayRevenue) * 100).toFixed(1))
+    : null;
+  const lastMonthNewCustomers = salonCustomers.filter(c => isLastMonth(c.createdAt)).length;
+  const newCustomersDeltaPct = lastMonthNewCustomers > 0
+    ? Number((((newCustomersThisMonth - lastMonthNewCustomers) / lastMonthNewCustomers) * 100).toFixed(1))
+    : null;
+  const outOfStockAlertsCount = lowStockAlerts.filter(p => p.quantity === 0).length;
+  const hasExpenseDeficit = todayExpenses > 0 && todayExpenses > todayRevenue;
 
   // Chart datasets from backend trends or dynamic local aggregates
   const trends = useMemo(() => {
@@ -1242,119 +1260,146 @@ const Dashboard = ({ setActivePage }) => {
       {/* ─── KPI CARDS GRID ───────────────────────────────────────────────── */}
       <div className="dash-kpi-grid">
         <KpiCard
+          variant="featured"
           title="Today's Revenue"
           value={<AnimatedNumber value={todayRevenue} type="currency" triggerKey={`${currentBranch?._id || 'all'}-${statsFetchTimestamp}`} />}
-          subtitle="Updated live from database"
           icon={TrendingUp}
           iconColor="var(--gold-accent)"
-          iconBg="var(--gold-bg)"
-          trend={todayRevenue > 0 ? 12.5 : 0.0}
-          trendUp={todayRevenue > 0}
+          comparison={
+            revenueDeltaPct !== null
+              ? {
+                  direction: revenueDeltaPct > 0 ? 'up' : (revenueDeltaPct < 0 ? 'down' : 'neutral'),
+                  label: `${revenueDeltaPct > 0 ? '+' : ''}${revenueDeltaPct}% vs yesterday`
+                }
+              : undefined
+          }
+          subtitle={
+            todayInvoices.length > 0
+              ? `${todayInvoices.length} paid invoice${todayInvoices.length === 1 ? '' : 's'} · ${formatCurrency(monthlyRevenue)} this month`
+              : `${formatCurrency(monthlyRevenue)} revenue this month`
+          }
           delay={0}
         />
         <KpiCard
+          variant="featured"
           title="Today's Profit"
           value={<AnimatedNumber value={todayProfit} type="currency" triggerKey={`${currentBranch?._id || 'all'}-${statsFetchTimestamp}`} />}
           valueColor={todayProfit > 0 ? 'var(--accent-green)' : (todayProfit < 0 ? 'var(--accent-red)' : undefined)}
-          subtitle={`Net after ${formatCurrency(todayExpenses)} expenses`}
           icon={DollarSign}
-          iconColor={todayProfit < 0 ? 'var(--accent-red)' : 'var(--accent-green)'}
-          iconBg={todayProfit < 0 ? 'var(--accent-red-bg)' : 'var(--accent-green-bg)'}
-          accentBorder={todayProfit < 0 ? 'var(--accent-red)' : undefined}
-          trend={todayProfit !== 0 ? (todayProfit > 0 ? 8.3 : -8.3) : 0.0}
-          trendUp={todayProfit > 0}
-          delay={40}
+          iconColor={todayProfit < 0 ? 'var(--accent-red)' : (todayProfit > 0 ? 'var(--accent-green)' : 'var(--olive-light)')}
+          semanticState={todayProfit < 0 ? 'danger' : 'default'}
+          comparison={
+            todayProfitMargin !== null
+              ? {
+                  direction: todayProfitMargin > 0 ? 'up' : (todayProfitMargin < 0 ? 'down' : 'neutral'),
+                  label: `${todayProfitMargin}% margin today`
+                }
+              : undefined
+          }
+          subtitle={`Net after ${formatCurrency(todayExpenses)} expenses`}
+          delay={35}
         />
         <KpiCard
           title="Today's Expenses"
           value={<AnimatedNumber value={todayExpenses} type="currency" triggerKey={`${currentBranch?._id || 'all'}-${statsFetchTimestamp}`} />}
+          icon={Receipt}
+          iconColor={hasExpenseDeficit ? 'var(--accent-red)' : 'var(--text-muted)'}
+          semanticState={hasExpenseDeficit ? 'danger' : 'default'}
+          statusTag={hasExpenseDeficit ? { label: 'Exceeds today revenue', tone: 'danger' } : undefined}
           subtitle={
             todayMaterialCost > 0
-              ? `Incl. ${formatCurrency(todayMaterialCost)} materials`
-              : "Salary, Rent & Utilities"
+              ? `${formatCurrency(todayOperatingExpenses)} operating · ${formatCurrency(todayMaterialCost)} materials`
+              : (todayExpenses > 0 ? 'Operating expenses today' : 'No expenses logged today')
           }
-          icon={Receipt}
-          iconColor={todayExpenses > 0 && todayExpenses > todayRevenue ? 'var(--accent-red)' : 'var(--text-secondary)'}
-          iconBg={todayExpenses > 0 && todayExpenses > todayRevenue ? 'var(--accent-red-bg)' : 'rgba(255,255,255,0.05)'}
-          accentBorder={todayExpenses > 0 && todayExpenses > todayRevenue ? 'var(--accent-red)' : undefined}
-          statusBadge={
-            todayExpenses > 0 && todayExpenses > todayRevenue
-              ? { label: 'Exceeds Rev', tone: 'down' }
-              : { label: 'Operating Cost', tone: 'neutral' }
-          }
-          delay={80}
+          delay={70}
         />
         <KpiCard
           title="Today's Appointments"
           value={<AnimatedNumber value={todayAppointmentCount} type="number" triggerKey={`${currentBranch?._id || 'all'}-${statsFetchTimestamp}`} />}
-          subtitle={`${todayCompletedCount} completed • ${todayAppointmentCount} active`}
           icon={Calendar}
           iconColor="var(--olive-light)"
-          iconBg="var(--olive-bg)"
-          statusBadge={{ label: `${todayCompletedCount} Done`, tone: todayCompletedCount > 0 ? 'up' : 'neutral' }}
-          delay={120}
+          subtitle={
+            todayCompletedCount > 0 || todayAppointmentCount > 0
+              ? `${todayCompletedCount} completed · ${todayAppointmentCount} upcoming`
+              : 'No appointments scheduled today'
+          }
+          delay={105}
         />
         <KpiCard
           title="Total Customers"
           value={<AnimatedNumber value={totalCustomers} type="number" triggerKey={`${currentBranch?._id || 'all'}-${statsFetchTimestamp}`} />}
-          subtitle={`${activeMemberships.length} active members`}
           icon={Users}
-          iconColor="var(--text-secondary)"
-          iconBg="rgba(255,255,255,0.05)"
-          statusBadge={{ label: `${newCustomersThisMonth} new`, tone: newCustomersThisMonth > 0 ? 'up' : 'neutral' }}
-          delay={160}
+          iconColor="var(--text-muted)"
+          subtitle={
+            activeMemberships.length > 0
+              ? `${newCustomersThisMonth} new this month · ${activeMemberships.length} members`
+              : `${newCustomersThisMonth} new this month`
+          }
+          delay={140}
         />
         <KpiCard
           title="New Customers"
           value={<AnimatedNumber value={newCustomersThisMonth} type="number" triggerKey={`${currentBranch?._id || 'all'}-${statsFetchTimestamp}`} />}
-          subtitle={`Acquired in ${currentMonthName}`}
           icon={UserPlus}
           iconColor="var(--olive-light)"
-          iconBg="var(--olive-bg)"
-          trend={newCustomersThisMonth > 0 ? 22.1 : 0.0}
-          trendUp={newCustomersThisMonth > 0}
-          delay={200}
+          comparison={
+            newCustomersDeltaPct !== null
+              ? {
+                  direction: newCustomersDeltaPct > 0 ? 'up' : (newCustomersDeltaPct < 0 ? 'down' : 'neutral'),
+                  label: `${newCustomersDeltaPct > 0 ? '+' : ''}${newCustomersDeltaPct}% vs last month`
+                }
+              : undefined
+          }
+          subtitle={`Acquired in ${currentMonthName}`}
+          delay={175}
         />
         <KpiCard
           title="Active Staff"
           value={<AnimatedNumber value={activeStaffCount} type="number" triggerKey={`${currentBranch?._id || 'all'}-${statsFetchTimestamp}`} />}
-          subtitle="Currently on roster"
           icon={UserCheck}
           iconColor="var(--olive-light)"
-          iconBg="var(--olive-bg)"
-          statusBadge={{ label: activeStaffCount > 0 ? 'On Roster' : 'None', tone: 'neutral' }}
-          delay={240}
+          subtitle={
+            salonStaff.length > 0
+              ? `${activeStaffCount} currently active · ${salonStaff.length} on roster`
+              : 'No staff profiles configured'
+          }
+          delay={210}
         />
         <KpiCard
           title="Inventory Alerts"
           value={<AnimatedNumber value={lowStockAlerts.length} type="number" triggerKey={`${currentBranch?._id || 'all'}-${statsFetchTimestamp}`} />}
-          subtitle={
-            lowStockAlerts.length > 0
-              ? `${lowStockAlerts.filter(p => p.quantity === 0).length} out of stock • ${lowStockAlerts.length} low`
-              : 'All stock levels healthy'
-          }
-          icon={Package}
-          iconColor={
-            lowStockAlerts.some(p => p.quantity === 0)
-              ? 'var(--accent-red)'
-              : (lowStockAlerts.length > 0 ? 'var(--accent-orange)' : 'var(--olive-light)')
-          }
-          iconBg={
-            lowStockAlerts.some(p => p.quantity === 0)
-              ? 'var(--accent-red-bg)'
-              : (lowStockAlerts.length > 0 ? 'rgba(212, 139, 40, 0.12)' : 'var(--olive-bg)')
-          }
-          accentBorder={
-            lowStockAlerts.some(p => p.quantity === 0)
+          valueColor={
+            outOfStockAlertsCount > 0
               ? 'var(--accent-red)'
               : (lowStockAlerts.length > 0 ? 'var(--accent-orange)' : undefined)
           }
-          statusBadge={
-            lowStockAlerts.length > 0
-              ? { label: lowStockAlerts.some(p => p.quantity === 0) ? 'Restock Now' : 'Low Stock', tone: lowStockAlerts.some(p => p.quantity === 0) ? 'down' : 'warn' }
-              : { label: 'Healthy', tone: 'neutral' }
+          icon={Package}
+          iconColor={
+            outOfStockAlertsCount > 0
+              ? 'var(--accent-red)'
+              : (lowStockAlerts.length > 0 ? 'var(--accent-orange)' : 'var(--olive-light)')
           }
-          delay={280}
+          semanticState={
+            outOfStockAlertsCount > 0
+              ? 'danger'
+              : (lowStockAlerts.length > 0 ? 'warn' : 'default')
+          }
+          statusTag={
+            lowStockAlerts.length > 0
+              ? {
+                  label: outOfStockAlertsCount > 0
+                    ? `${outOfStockAlertsCount} out of stock · needs attention`
+                    : 'Items need attention',
+                  tone: outOfStockAlertsCount > 0 ? 'danger' : 'warn'
+                }
+              : undefined
+          }
+          subtitle={
+            lowStockAlerts.length > 0
+              ? `${lowStockAlerts.length} item${lowStockAlerts.length === 1 ? '' : 's'} below reorder threshold`
+              : `All ${salonProducts.length} products stocked`
+          }
+          delay={245}
         />
       </div>
 
