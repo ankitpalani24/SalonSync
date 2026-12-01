@@ -281,109 +281,125 @@ const StaffDashboard = ({ setActivePage }) => {
       <div className="staff-kpi-grid">
 
         {/* 1. Today's Appointments */}
-        <div className="dash-kpi-card" style={{ borderLeft: '3px solid #3498db', animationDelay: '0ms' }}>
+        <div className="dash-kpi-card" style={{ animationDelay: '0ms' }}>
           <div className="dash-kpi-header">
-            <div className="dash-kpi-icon" style={{ background: 'rgba(52,152,219,0.12)', color: '#3498db' }}>
-              <Calendar size={20} />
+            <div className="dash-kpi-title">Today's Appointments</div>
+            <div className="dash-kpi-icon" style={{ background: 'var(--olive-bg)', color: 'var(--olive-light)' }}>
+              <Calendar size={16} />
             </div>
-            <span className="dash-kpi-trend up">{completedToday} / {todayAppts.length} Done</span>
           </div>
           <div className="dash-kpi-value">{todayAppts.length}</div>
-          <div className="dash-kpi-title">Today's Appointments</div>
-          <div className="dash-kpi-subtitle">{completedToday} completed so far</div>
+          <div className="dash-kpi-footer">
+            <div className="dash-kpi-subtitle">{completedToday} completed so far</div>
+            <span className="dash-kpi-trend up">{completedToday} / {todayAppts.length} Done</span>
+          </div>
         </div>
 
         {/* 2. Monthly Earnings */}
-        <div className="dash-kpi-card" style={{ borderLeft: '3px solid var(--gold-primary)', animationDelay: '50ms' }}>
+        <div className="dash-kpi-card" style={{ animationDelay: '40ms' }}>
           <div className="dash-kpi-header">
-            <div className="dash-kpi-icon" style={{ background: 'var(--gold-bg)', color: 'var(--gold-primary)' }}>
-              <DollarSign size={20} />
+            <div className="dash-kpi-title">Monthly Earnings</div>
+            <div className="dash-kpi-icon" style={{ background: 'var(--gold-bg)', color: 'var(--gold-accent)' }}>
+              <DollarSign size={16} />
             </div>
+          </div>
+          <div className="dash-kpi-value" style={{ color: 'var(--gold-accent)' }}>₹{totalMonthlyEarnings.toLocaleString()}</div>
+          <div className="dash-kpi-footer">
+            <div className="dash-kpi-subtitle">Base ₹{baseSalary.toLocaleString()} + Comm.</div>
             <span className="dash-kpi-trend up">+15%</span>
           </div>
-          <div className="dash-kpi-value" style={{ color: 'var(--gold-primary)' }}>₹{totalMonthlyEarnings.toLocaleString()}</div>
-          <div className="dash-kpi-title">Monthly Earnings</div>
-          <div className="dash-kpi-subtitle">Base ₹{baseSalary.toLocaleString()} + Comm.</div>
         </div>
 
         {/* 3. Commission Earned */}
-        <div className="dash-kpi-card" style={{ borderLeft: '3px solid #2ecc71', animationDelay: '100ms' }}>
+        <div className="dash-kpi-card" style={{ animationDelay: '80ms' }}>
           <div className="dash-kpi-header">
-            <div className="dash-kpi-icon" style={{ background: 'rgba(46,204,113,0.12)', color: '#2ecc71' }}>
-              <TrendingUp size={20} />
+            <div className="dash-kpi-title">Commission Earned</div>
+            <div className="dash-kpi-icon" style={{ background: 'var(--accent-green-bg)', color: 'var(--accent-green)' }}>
+              <TrendingUp size={16} />
             </div>
-            <span className="dash-kpi-trend up">{myStaff?.commissionPercentage || 15}% Rate</span>
           </div>
           <div className="dash-kpi-value">₹{monthlyCommission.toLocaleString()}</div>
-          <div className="dash-kpi-title">Commission Earned</div>
-          <div className="dash-kpi-subtitle">Earned this month</div>
+          <div className="dash-kpi-footer">
+            <div className="dash-kpi-subtitle">Earned this month</div>
+            <span className="dash-kpi-trend up">{myStaff?.commissionPercentage || 15}% Rate</span>
+          </div>
         </div>
 
         {/* 4. Attendance */}
-        <div className="dash-kpi-card" style={{ borderLeft: '3px solid #9b59b6', animationDelay: '150ms' }}>
+        <div className="dash-kpi-card" style={{ animationDelay: '120ms' }}>
           <div className="dash-kpi-header">
-            <div className="dash-kpi-icon" style={{ background: 'rgba(155,89,182,0.12)', color: '#9b59b6' }}>
-              <UserCheck size={20} />
+            <div className="dash-kpi-title">Attendance Log</div>
+            <div className="dash-kpi-icon" style={{ background: 'var(--olive-bg)', color: 'var(--olive-light)' }}>
+              <UserCheck size={16} />
             </div>
-            <span className="dash-kpi-trend up">{attendancePct}% Rate</span>
           </div>
           <div className="dash-kpi-value">{daysPresentThisMonth} / {totalWorkingDaysMonth} Days</div>
-          <div className="dash-kpi-title">Attendance Log</div>
-          <div className="dash-kpi-subtitle">{totalHoursWorked} hrs logged this month</div>
+          <div className="dash-kpi-footer">
+            <div className="dash-kpi-subtitle">{totalHoursWorked} hrs logged this month</div>
+            <span className="dash-kpi-trend neutral">{attendancePct}% Rate</span>
+          </div>
         </div>
 
         {/* 5. Ratings */}
-        <div className="dash-kpi-card" style={{ borderLeft: '3px solid #f39c12', animationDelay: '200ms' }}>
+        <div className="dash-kpi-card" style={{ animationDelay: '160ms' }}>
           <div className="dash-kpi-header">
-            <div className="dash-kpi-icon" style={{ background: 'rgba(243,156,18,0.12)', color: '#f39c12' }}>
-              <Star size={20} />
+            <div className="dash-kpi-title">Customer Rating</div>
+            <div className="dash-kpi-icon" style={{ background: 'var(--gold-bg)', color: 'var(--gold-accent)' }}>
+              <Star size={16} />
             </div>
-            <span className="dash-kpi-trend up">Top Rated</span>
           </div>
-          <div className="dash-kpi-value" style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-            {ratingScore} <Star size={18} fill="#f39c12" stroke="#f39c12" />
+          <div className="dash-kpi-value" style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+            {ratingScore} <Star size={16} fill="var(--gold-accent)" stroke="var(--gold-accent)" />
           </div>
-          <div className="dash-kpi-title">Customer Rating</div>
-          <div className="dash-kpi-subtitle">Based on client feedback</div>
+          <div className="dash-kpi-footer">
+            <div className="dash-kpi-subtitle">Based on client feedback</div>
+            <span className="dash-kpi-trend neutral">Verified</span>
+          </div>
         </div>
 
         {/* 6. Completed Services */}
-        <div className="dash-kpi-card" style={{ borderLeft: '3px solid #16a085', animationDelay: '250ms' }}>
+        <div className="dash-kpi-card" style={{ animationDelay: '200ms' }}>
           <div className="dash-kpi-header">
-            <div className="dash-kpi-icon" style={{ background: 'rgba(22,160,133,0.12)', color: '#16a085' }}>
-              <CheckCircle2 size={20} />
+            <div className="dash-kpi-title">Completed Services</div>
+            <div className="dash-kpi-icon" style={{ background: 'var(--olive-bg)', color: 'var(--olive-light)' }}>
+              <CheckCircle2 size={16} />
             </div>
-            <span className="dash-kpi-trend up">Target: 40</span>
           </div>
           <div className="dash-kpi-value">{completedMonth} Services</div>
-          <div className="dash-kpi-title">Completed Services</div>
-          <div className="dash-kpi-subtitle">Treatments done this month</div>
+          <div className="dash-kpi-footer">
+            <div className="dash-kpi-subtitle">Treatments done this month</div>
+            <span className="dash-kpi-trend neutral">Target: 40</span>
+          </div>
         </div>
 
         {/* 7. Working Hours */}
-        <div className="dash-kpi-card" style={{ borderLeft: '3px solid #e67e22', animationDelay: '300ms' }}>
+        <div className="dash-kpi-card" style={{ animationDelay: '240ms' }}>
           <div className="dash-kpi-header">
-            <div className="dash-kpi-icon" style={{ background: 'rgba(230,126,34,0.12)', color: '#e67e22' }}>
-              <Clock size={20} />
+            <div className="dash-kpi-title">Working Hours</div>
+            <div className="dash-kpi-icon" style={{ background: 'rgba(255,255,255,0.05)', color: 'var(--text-secondary)' }}>
+              <Clock size={16} />
             </div>
-            <span className="dash-kpi-trend up">+4.5 hrs OT</span>
           </div>
           <div className="dash-kpi-value">{totalHoursWorked.toFixed(1)} hrs</div>
-          <div className="dash-kpi-title">Working Hours</div>
-          <div className="dash-kpi-subtitle">Total shift hours logged</div>
+          <div className="dash-kpi-footer">
+            <div className="dash-kpi-subtitle">Total shift hours logged</div>
+            <span className="dash-kpi-trend neutral">This Month</span>
+          </div>
         </div>
 
         {/* 8. Performance Score */}
-        <div className="dash-kpi-card" style={{ borderLeft: '3px solid var(--gold-primary)', animationDelay: '350ms' }}>
+        <div className="dash-kpi-card" style={{ animationDelay: '280ms' }}>
           <div className="dash-kpi-header">
-            <div className="dash-kpi-icon" style={{ background: 'var(--gold-bg)', color: 'var(--gold-primary)' }}>
-              <Award size={20} />
+            <div className="dash-kpi-title">Performance Score</div>
+            <div className="dash-kpi-icon" style={{ background: 'var(--olive-bg)', color: 'var(--olive-light)' }}>
+              <Award size={16} />
             </div>
-            <span className="dash-kpi-trend up">Top 5% Staff</span>
           </div>
-          <div className="dash-kpi-value" style={{ color: 'var(--gold-primary)' }}>{performanceScore} / 100</div>
-          <div className="dash-kpi-title">Performance Score</div>
-          <div className="dash-kpi-subtitle">Composite evaluation rating</div>
+          <div className="dash-kpi-value" style={{ color: 'var(--olive-light)' }}>{performanceScore} / 100</div>
+          <div className="dash-kpi-footer">
+            <div className="dash-kpi-subtitle">Composite evaluation rating</div>
+            <span className="dash-kpi-trend up">Evaluation</span>
+          </div>
         </div>
 
       </div>
@@ -436,7 +452,7 @@ const StaffDashboard = ({ setActivePage }) => {
                 <div className="staff-prog-track">
                   <div
                     className="staff-prog-fill"
-                    style={{ width: `${Math.min((monthlyCommission / 5000) * 100, 100)}%`, background: '#2ecc71' }}
+                    style={{ width: `${Math.min((monthlyCommission / 5000) * 100, 100)}%`, background: 'var(--accent-green)' }}
                   />
                 </div>
               </div>
@@ -450,7 +466,7 @@ const StaffDashboard = ({ setActivePage }) => {
                 <div className="staff-prog-track">
                   <div
                     className="staff-prog-fill"
-                    style={{ width: `${attendancePct}%`, background: '#3498db' }}
+                    style={{ width: `${attendancePct}%`, background: 'var(--gold-accent)' }}
                   />
                 </div>
               </div>

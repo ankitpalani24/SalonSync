@@ -22,46 +22,65 @@ import { formatCurrency, formatPercent, formatNumber } from '../utils/formatters
 import { getTodayDateStr, isPastDateTime } from '../utils/dateValidation';
 
 // ─── KPI CARD COMPONENT ──────────────────────────────────────────────────────
-const KpiCard = ({ title, value, subtitle, icon: Icon, iconColor = '#708238', iconBg, trend, trendUp, accentBorder, glowColor, delay = 0 }) => {
+const KpiCard = ({
+  title,
+  value,
+  subtitle,
+  icon: Icon,
+  iconColor = 'var(--olive-light)',
+  iconBg,
+  valueColor,
+  trend,
+  trendUp,
+  statusBadge,
+  accentBorder,
+  delay = 0
+}) => {
   const isNeutral = trend === 0 || trend === 0.0;
-  const resolvedBg = iconBg || (typeof iconColor === 'string' && iconColor.startsWith('#') ? `${iconColor}18` : 'rgba(112, 130, 56, 0.14)');
-  const resolvedGlow = glowColor || (typeof iconColor === 'string' && iconColor.startsWith('#') ? `${iconColor}25` : 'rgba(112, 130, 56, 0.20)');
+  const resolvedBg = iconBg || 'rgba(112, 130, 56, 0.10)';
 
   return (
     <div
       className="dash-kpi-card"
       style={{
         animationDelay: `${delay}ms`,
-        borderLeft: accentBorder ? `3px solid ${accentBorder}` : undefined,
+        borderTop: accentBorder ? `2px solid ${accentBorder}` : undefined,
       }}
     >
       <div className="dash-kpi-header">
+        <div className="dash-kpi-title">{title}</div>
         <div
           className="dash-kpi-icon"
           style={{
             background: resolvedBg,
             color: iconColor,
-            boxShadow: `0 0 16px ${resolvedGlow}`,
           }}
         >
-          <Icon size={20} aria-hidden="true" />
+          <Icon size={16} aria-hidden="true" />
         </div>
-        {trend !== undefined && (
-          <div className={`dash-kpi-trend ${isNeutral ? 'neutral' : (trendUp ? 'up' : 'down')}`}>
-            {isNeutral ? (
-              <Minus size={12} aria-hidden="true" />
-            ) : trendUp ? (
-              <ArrowUp size={12} aria-hidden="true" />
-            ) : (
-              <ArrowDown size={12} aria-hidden="true" />
-            )}
-            <span>{trend > 0 ? `+${trend}%` : `${trend}%`}</span>
-          </div>
-        )}
       </div>
-      <div className="dash-kpi-value">{value}</div>
-      <div className="dash-kpi-title">{title}</div>
-      {subtitle && <div className="dash-kpi-subtitle">{subtitle}</div>}
+      <div className="dash-kpi-value" style={valueColor ? { color: valueColor } : undefined}>{value}</div>
+      {(subtitle || trend !== undefined || statusBadge) && (
+        <div className="dash-kpi-footer">
+          {subtitle && <div className="dash-kpi-subtitle">{subtitle}</div>}
+          {statusBadge ? (
+            <div className={`dash-kpi-trend ${statusBadge.tone || 'neutral'}`}>
+              <span>{statusBadge.label}</span>
+            </div>
+          ) : trend !== undefined ? (
+            <div className={`dash-kpi-trend ${isNeutral ? 'neutral' : (trendUp ? 'up' : 'down')}`}>
+              {isNeutral ? (
+                <Minus size={11} aria-hidden="true" />
+              ) : trendUp ? (
+                <ArrowUp size={11} aria-hidden="true" />
+              ) : (
+                <ArrowDown size={11} aria-hidden="true" />
+              )}
+              <span>{trend > 0 ? `+${trend}%` : `${trend}%`}</span>
+            </div>
+          ) : null}
+        </div>
+      )}
     </div>
   );
 };
@@ -402,14 +421,14 @@ const Dashboard = ({ setActivePage }) => {
       const colorMap = {
         Completed: 'var(--accent-green)',
         Cancelled: 'var(--accent-red)',
-        Scheduled: '#3498db',
-        'In Progress': 'var(--accent-orange)',
+        Scheduled: 'var(--olive-light)',
+        'In Progress': 'var(--gold-accent)',
       };
       activities.push({
         id: `appt-${appt._id}`,
         type: 'appointment',
         icon: iconMap[appt.status] || Calendar,
-        color: colorMap[appt.status] || '#3498db',
+        color: colorMap[appt.status] || 'var(--olive-light)',
         title: `${appt.status} – ${appt.services.map(s => s.name).join(', ')}`,
         detail: customer ? customer.name : 'Walk-in client',
         time: appt.time || 'Scheduled',
@@ -1227,100 +1246,115 @@ const Dashboard = ({ setActivePage }) => {
           value={<AnimatedNumber value={todayRevenue} type="currency" triggerKey={`${currentBranch?._id || 'all'}-${statsFetchTimestamp}`} />}
           subtitle="Updated live from database"
           icon={TrendingUp}
-          iconColor="#708238"
-          glowColor="rgba(112,130,56,0.2)"
+          iconColor="var(--gold-accent)"
+          iconBg="var(--gold-bg)"
           trend={todayRevenue > 0 ? 12.5 : 0.0}
           trendUp={todayRevenue > 0}
-          accentBorder="var(--gold-primary)"
           delay={0}
         />
         <KpiCard
           title="Today's Profit"
           value={<AnimatedNumber value={todayProfit} type="currency" triggerKey={`${currentBranch?._id || 'all'}-${statsFetchTimestamp}`} />}
-          subtitle={`Net after ${formatCurrency(todayExpenses)} total expenses`}
+          valueColor={todayProfit > 0 ? 'var(--accent-green)' : (todayProfit < 0 ? 'var(--accent-red)' : undefined)}
+          subtitle={`Net after ${formatCurrency(todayExpenses)} expenses`}
           icon={DollarSign}
-          iconColor="#2ecc71"
-          glowColor="rgba(46,204,113,0.15)"
+          iconColor={todayProfit < 0 ? 'var(--accent-red)' : 'var(--accent-green)'}
+          iconBg={todayProfit < 0 ? 'var(--accent-red-bg)' : 'var(--accent-green-bg)'}
+          accentBorder={todayProfit < 0 ? 'var(--accent-red)' : undefined}
           trend={todayProfit !== 0 ? (todayProfit > 0 ? 8.3 : -8.3) : 0.0}
           trendUp={todayProfit > 0}
-          accentBorder="#2ecc71"
-          delay={50}
+          delay={40}
         />
         <KpiCard
           title="Today's Expenses"
           value={<AnimatedNumber value={todayExpenses} type="currency" triggerKey={`${currentBranch?._id || 'all'}-${statsFetchTimestamp}`} />}
           subtitle={
             todayMaterialCost > 0
-              ? `Incl. ${formatCurrency(todayMaterialCost)} utilities & materials`
+              ? `Incl. ${formatCurrency(todayMaterialCost)} materials`
               : "Salary, Rent & Utilities"
           }
           icon={Receipt}
-          iconColor="#ef4444"
-          glowColor="rgba(239,68,68,0.15)"
-          trend={todayExpenses > 0 ? 3.2 : 0.0}
-          trendUp={false}
-          accentBorder="var(--accent-red)"
-          delay={100}
+          iconColor={todayExpenses > 0 && todayExpenses > todayRevenue ? 'var(--accent-red)' : 'var(--text-secondary)'}
+          iconBg={todayExpenses > 0 && todayExpenses > todayRevenue ? 'var(--accent-red-bg)' : 'rgba(255,255,255,0.05)'}
+          accentBorder={todayExpenses > 0 && todayExpenses > todayRevenue ? 'var(--accent-red)' : undefined}
+          statusBadge={
+            todayExpenses > 0 && todayExpenses > todayRevenue
+              ? { label: 'Exceeds Rev', tone: 'down' }
+              : { label: 'Operating Cost', tone: 'neutral' }
+          }
+          delay={80}
         />
         <KpiCard
           title="Today's Appointments"
           value={<AnimatedNumber value={todayAppointmentCount} type="number" triggerKey={`${currentBranch?._id || 'all'}-${statsFetchTimestamp}`} />}
-          subtitle={`${todayCompletedCount} completed`}
+          subtitle={`${todayCompletedCount} completed • ${todayAppointmentCount} active`}
           icon={Calendar}
-          iconColor="#3498db"
-          glowColor="rgba(52,152,219,0.15)"
-          trend={todayAppointmentCount > 0 ? 15.7 : 0.0}
-          trendUp={todayAppointmentCount > 0}
-          accentBorder="#3498db"
-          delay={150}
+          iconColor="var(--olive-light)"
+          iconBg="var(--olive-bg)"
+          statusBadge={{ label: `${todayCompletedCount} Done`, tone: todayCompletedCount > 0 ? 'up' : 'neutral' }}
+          delay={120}
         />
         <KpiCard
           title="Total Customers"
           value={<AnimatedNumber value={totalCustomers} type="number" triggerKey={`${currentBranch?._id || 'all'}-${statsFetchTimestamp}`} />}
           subtitle={`${activeMemberships.length} active members`}
           icon={Users}
-          iconColor="#9b59b6"
-          glowColor="rgba(155,89,182,0.15)"
-          trend={totalCustomers > 0 ? 5.4 : 0.0}
-          trendUp={totalCustomers > 0}
-          accentBorder="#9b59b6"
-          delay={200}
+          iconColor="var(--text-secondary)"
+          iconBg="rgba(255,255,255,0.05)"
+          statusBadge={{ label: `${newCustomersThisMonth} new`, tone: newCustomersThisMonth > 0 ? 'up' : 'neutral' }}
+          delay={160}
         />
         <KpiCard
           title="New Customers"
           value={<AnimatedNumber value={newCustomersThisMonth} type="number" triggerKey={`${currentBranch?._id || 'all'}-${statsFetchTimestamp}`} />}
           subtitle={`Acquired in ${currentMonthName}`}
           icon={UserPlus}
-          iconColor="#2ecc71"
-          glowColor="rgba(46,204,113,0.15)"
+          iconColor="var(--olive-light)"
+          iconBg="var(--olive-bg)"
           trend={newCustomersThisMonth > 0 ? 22.1 : 0.0}
           trendUp={newCustomersThisMonth > 0}
-          accentBorder="#2ecc71"
-          delay={250}
+          delay={200}
         />
         <KpiCard
           title="Active Staff"
           value={<AnimatedNumber value={activeStaffCount} type="number" triggerKey={`${currentBranch?._id || 'all'}-${statsFetchTimestamp}`} />}
           subtitle="Currently on roster"
           icon={UserCheck}
-          iconColor="#708238"
-          glowColor="rgba(112,130,56,0.15)"
-          trend={activeStaffCount > 0 ? 4.2 : 0.0}
-          trendUp={activeStaffCount > 0}
-          accentBorder="var(--gold-primary)"
-          delay={300}
+          iconColor="var(--olive-light)"
+          iconBg="var(--olive-bg)"
+          statusBadge={{ label: activeStaffCount > 0 ? 'On Roster' : 'None', tone: 'neutral' }}
+          delay={240}
         />
         <KpiCard
           title="Inventory Alerts"
           value={<AnimatedNumber value={lowStockAlerts.length} type="number" triggerKey={`${currentBranch?._id || 'all'}-${statsFetchTimestamp}`} />}
-          subtitle={lowStockAlerts.length > 0 ? 'Items need restocking' : 'All items fully stocked'}
+          subtitle={
+            lowStockAlerts.length > 0
+              ? `${lowStockAlerts.filter(p => p.quantity === 0).length} out of stock • ${lowStockAlerts.length} low`
+              : 'All stock levels healthy'
+          }
           icon={Package}
-          iconColor={lowStockAlerts.length > 0 ? '#ef4444' : '#10b981'}
-          glowColor={lowStockAlerts.length > 0 ? 'rgba(231,76,60,0.15)' : 'rgba(46,204,113,0.15)'}
-          trend={lowStockAlerts.length > 0 ? 12.0 : 0.0}
-          trendUp={lowStockAlerts.length === 0}
-          accentBorder={lowStockAlerts.length > 0 ? 'var(--accent-red)' : 'var(--accent-green)'}
-          delay={350}
+          iconColor={
+            lowStockAlerts.some(p => p.quantity === 0)
+              ? 'var(--accent-red)'
+              : (lowStockAlerts.length > 0 ? 'var(--accent-orange)' : 'var(--olive-light)')
+          }
+          iconBg={
+            lowStockAlerts.some(p => p.quantity === 0)
+              ? 'var(--accent-red-bg)'
+              : (lowStockAlerts.length > 0 ? 'rgba(212, 139, 40, 0.12)' : 'var(--olive-bg)')
+          }
+          accentBorder={
+            lowStockAlerts.some(p => p.quantity === 0)
+              ? 'var(--accent-red)'
+              : (lowStockAlerts.length > 0 ? 'var(--accent-orange)' : undefined)
+          }
+          statusBadge={
+            lowStockAlerts.length > 0
+              ? { label: lowStockAlerts.some(p => p.quantity === 0) ? 'Restock Now' : 'Low Stock', tone: lowStockAlerts.some(p => p.quantity === 0) ? 'down' : 'warn' }
+              : { label: 'Healthy', tone: 'neutral' }
+          }
+          delay={280}
         />
       </div>
 
@@ -1383,8 +1417,8 @@ const Dashboard = ({ setActivePage }) => {
             ) : (
               recentActivities.map((act) => (
                 <div key={act.id} className="dash-activity-item">
-                  <div className="dash-activity-icon" style={{ background: `${act.color}15`, color: act.color }}>
-                    <act.icon size={16} />
+                  <div className="dash-activity-icon" style={{ background: 'rgba(255,255,255,0.04)', color: act.color, border: '1px solid rgba(255,255,255,0.06)' }}>
+                    <act.icon size={15} />
                   </div>
                   <div className="dash-activity-content">
                     <div className="dash-activity-title">{act.title}</div>
@@ -1442,38 +1476,38 @@ const Dashboard = ({ setActivePage }) => {
             <SectionHeader icon={Zap} title="Quick Actions" />
             <div className="dash-quick-actions">
               <button className="dash-quick-btn" onClick={() => setActivePage('billing')}>
-                <div className="dash-quick-icon" style={{ background: 'rgba(112,130,56,0.12)', color: 'var(--gold-primary)' }}>
-                  <CreditCard size={18} aria-hidden="true" />
+                <div className="dash-quick-icon" style={{ background: 'var(--gold-bg)', color: 'var(--gold-accent)' }}>
+                  <CreditCard size={17} aria-hidden="true" />
                 </div>
                 <span>POS Invoice</span>
               </button>
               <button className="dash-quick-btn" onClick={() => setActivePage('appointments')}>
-                <div className="dash-quick-icon" style={{ background: 'rgba(52,152,219,0.12)', color: '#3498db' }}>
-                  <Calendar size={18} aria-hidden="true" />
+                <div className="dash-quick-icon" style={{ background: 'var(--olive-bg)', color: 'var(--olive-light)' }}>
+                  <Calendar size={17} aria-hidden="true" />
                 </div>
                 <span>Book Appt</span>
               </button>
               <button className="dash-quick-btn" onClick={() => setActivePage('customers')}>
-                <div className="dash-quick-icon" style={{ background: 'rgba(46,204,113,0.12)', color: '#2ecc71' }}>
-                  <Users size={18} aria-hidden="true" />
+                <div className="dash-quick-icon" style={{ background: 'var(--olive-bg)', color: 'var(--olive-light)' }}>
+                  <Users size={17} aria-hidden="true" />
                 </div>
                 <span>Add Client</span>
               </button>
               <button className="dash-quick-btn" onClick={() => setActivePage('inventory')}>
-                <div className="dash-quick-icon" style={{ background: 'rgba(155,89,182,0.12)', color: '#9b59b6' }}>
-                  <Package size={18} aria-hidden="true" />
+                <div className="dash-quick-icon" style={{ background: 'var(--olive-bg)', color: 'var(--olive-light)' }}>
+                  <Package size={17} aria-hidden="true" />
                 </div>
                 <span>Add Product</span>
               </button>
               <button className="dash-quick-btn" onClick={() => setActivePage('staff')}>
-                <div className="dash-quick-icon" style={{ background: 'rgba(230,126,34,0.12)', color: '#e67e22' }}>
-                  <UserCheck size={18} aria-hidden="true" />
+                <div className="dash-quick-icon" style={{ background: 'var(--olive-bg)', color: 'var(--olive-light)' }}>
+                  <UserCheck size={17} aria-hidden="true" />
                 </div>
                 <span>Manage Staff</span>
               </button>
               <button className="dash-quick-btn" onClick={() => setActivePage('analytics')}>
-                <div className="dash-quick-icon" style={{ background: 'rgba(231,76,60,0.12)', color: '#e74c3c' }}>
-                  <BarChart3 size={18} aria-hidden="true" />
+                <div className="dash-quick-icon" style={{ background: 'var(--gold-bg)', color: 'var(--gold-accent)' }}>
+                  <BarChart3 size={17} aria-hidden="true" />
                 </div>
                 <span>BI Analytics</span>
               </button>

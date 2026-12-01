@@ -1,5 +1,16 @@
 import React, { useState } from 'react';
 
+// ─── RESTRAINED EMPTY CHART STATE ────────────────────────────────────────────
+const ChartEmptyState = ({ message = 'No data available for this period' }) => (
+  <div className="dash-chart-empty" role="status" aria-live="polite">
+    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ opacity: 0.5 }}>
+      <path d="M3 3v18h18" />
+      <path d="M7 14l4-4 4 3 5-6" />
+    </svg>
+    <span>{message}</span>
+  </div>
+);
+
 // ─── UTILITY: Smooth SVG path from points ────────────────────────────────────
 const smoothLine = (points) => {
   if (points.length < 2) return '';
@@ -33,6 +44,11 @@ export const RevenueExpenseChart = ({
   const padding = 50;
 
   const allVals = [...activeRevenues, ...activeExpenses];
+  const hasData = allVals.some(v => (Number(v) || 0) !== 0);
+  if (!hasData) {
+    return <ChartEmptyState message="No data available for this period" />;
+  }
+
   const rawMax = Math.max(...allVals, 0);
   const maxVal = rawMax > 0 ? rawMax * 1.15 : 10000;
 
@@ -81,11 +97,11 @@ export const RevenueExpenseChart = ({
       <svg viewBox={`0 0 ${width} ${height}`} width="100%" height="260" style={{ background: 'transparent' }}>
         <defs>
           <linearGradient id="revAreaGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="var(--gold-primary)" stopOpacity="0.25" />
-            <stop offset="100%" stopColor="var(--gold-primary)" stopOpacity="0" />
+            <stop offset="0%" stopColor="var(--olive-light)" stopOpacity="0.14" />
+            <stop offset="100%" stopColor="var(--olive-light)" stopOpacity="0" />
           </linearGradient>
           <linearGradient id="expAreaGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="var(--accent-red)" stopOpacity="0.12" />
+            <stop offset="0%" stopColor="var(--accent-red)" stopOpacity="0.08" />
             <stop offset="100%" stopColor="var(--accent-red)" stopOpacity="0" />
           </linearGradient>
         </defs>
@@ -186,6 +202,10 @@ export const MonthlyProfitChart = ({
 
   const values = data && data.length > 0 ? data : profits;
 
+  if (!values.some(v => (Number(v) || 0) !== 0)) {
+    return <ChartEmptyState message="No data available for this period" />;
+  }
+
   const width = 500;
   const height = 250;
   const padding = 50;
@@ -274,6 +294,10 @@ export const AppointmentTrendChart = ({
 
   const values = data && data.length > 0 ? data : appointments;
 
+  if (!values.some(v => (Number(v) || 0) > 0)) {
+    return <ChartEmptyState message="No data available for this period" />;
+  }
+
   const width = 500;
   const height = 220;
   const padding = 45;
@@ -295,8 +319,8 @@ export const AppointmentTrendChart = ({
       <svg viewBox={`0 0 ${width} ${height}`} width="100%" height="220" style={{ background: 'transparent' }}>
         <defs>
           <linearGradient id="apptAreaGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#3498db" stopOpacity="0.2" />
-            <stop offset="100%" stopColor="#3498db" stopOpacity="0" />
+            <stop offset="0%" stopColor="#8a9e49" stopOpacity="0.14" />
+            <stop offset="100%" stopColor="#8a9e49" stopOpacity="0" />
           </linearGradient>
         </defs>
 
@@ -325,15 +349,15 @@ export const AppointmentTrendChart = ({
         })}
 
         {area && <path d={area} fill="url(#apptAreaGrad)" />}
-        {line && <path d={line} fill="none" stroke="#3498db" strokeWidth="2.5" strokeLinecap="round" />}
+        {line && <path d={line} fill="none" stroke="#8a9e49" strokeWidth="2.2" strokeLinecap="round" />}
 
         {points.map((p, idx) => (
           <circle
             key={idx}
             cx={p.x} cy={p.y}
-            r={hoveredIdx === idx ? 6 : 3.5}
-            fill={hoveredIdx === idx ? '#3498db' : 'var(--bg-secondary)'}
-            stroke="#3498db" strokeWidth="2"
+            r={hoveredIdx === idx ? 5.5 : 3.5}
+            fill={hoveredIdx === idx ? '#8a9e49' : 'var(--bg-secondary)'}
+            stroke="#8a9e49" strokeWidth="2"
             onMouseEnter={() => setHoveredIdx(idx)}
             onMouseLeave={() => setHoveredIdx(null)}
             style={{ cursor: 'pointer', transition: 'all 0.15s ease' }}
@@ -346,8 +370,8 @@ export const AppointmentTrendChart = ({
           position: 'absolute',
           top: points[hoveredIdx].y - 42,
           left: Math.max(10, points[hoveredIdx].x - 40),
-          background: 'rgba(15,15,15,0.95)',
-          border: '1px solid rgba(52,152,219,0.4)',
+          background: 'rgba(18,20,18,0.96)',
+          border: '1px solid var(--olive-border)',
           borderRadius: '6px',
           padding: '0.3rem 0.6rem',
           fontSize: '0.72rem',
@@ -375,6 +399,10 @@ export const CustomerGrowthChart = ({
 
   const values = data && data.length > 0 ? data : customers;
 
+  if (!values.some(v => (Number(v) || 0) > 0)) {
+    return <ChartEmptyState message="No data available for this period" />;
+  }
+
   const width = 500;
   const height = 220;
   const padding = 45;
@@ -396,8 +424,8 @@ export const CustomerGrowthChart = ({
       <svg viewBox={`0 0 ${width} ${height}`} width="100%" height="220" style={{ background: 'transparent' }}>
         <defs>
           <linearGradient id="custAreaGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#2ecc71" stopOpacity="0.2" />
-            <stop offset="100%" stopColor="#2ecc71" stopOpacity="0" />
+            <stop offset="0%" stopColor="#c8a43a" stopOpacity="0.14" />
+            <stop offset="100%" stopColor="#c8a43a" stopOpacity="0" />
           </linearGradient>
         </defs>
 
@@ -424,15 +452,15 @@ export const CustomerGrowthChart = ({
         })}
 
         {area && <path d={area} fill="url(#custAreaGrad)" />}
-        {line && <path d={line} fill="none" stroke="#2ecc71" strokeWidth="2.5" strokeLinecap="round" />}
+        {line && <path d={line} fill="none" stroke="#c8a43a" strokeWidth="2.2" strokeLinecap="round" />}
 
         {points.map((p, idx) => (
           <circle
             key={idx}
             cx={p.x} cy={p.y}
-            r={hoveredIdx === idx ? 6 : 3.5}
-            fill={hoveredIdx === idx ? '#2ecc71' : 'var(--bg-secondary)'}
-            stroke="#2ecc71" strokeWidth="2"
+            r={hoveredIdx === idx ? 5.5 : 3.5}
+            fill={hoveredIdx === idx ? '#c8a43a' : 'var(--bg-secondary)'}
+            stroke="#c8a43a" strokeWidth="2"
             onMouseEnter={() => setHoveredIdx(idx)}
             onMouseLeave={() => setHoveredIdx(null)}
             style={{ cursor: 'pointer', transition: 'all 0.15s ease' }}
@@ -445,8 +473,8 @@ export const CustomerGrowthChart = ({
           position: 'absolute',
           top: points[hoveredIdx].y - 42,
           left: Math.max(10, points[hoveredIdx].x - 50),
-          background: 'rgba(15,15,15,0.95)',
-          border: '1px solid rgba(46,204,113,0.4)',
+          background: 'rgba(18,20,18,0.96)',
+          border: '1px solid var(--gold-border)',
           borderRadius: '6px',
           padding: '0.3rem 0.6rem',
           fontSize: '0.72rem',
@@ -477,9 +505,12 @@ export const PopularServicesDonut = ({
 
   const categories = rawLabels.slice(0, Math.max(rawLabels.length, rawValues.length));
   const activeValues = categories.map((_, i) => Number(rawValues[i]) || 0);
-  const colors = ['#708238', '#8b9b6a', '#3498db', '#2ecc71', '#9b59b6', '#e67e22', '#e74c3c'];
+  const colors = ['#708238', '#c8a43a', '#4f5d27', '#8b9670', '#9a8444', '#6c756d', '#a3a89a'];
 
   const total = activeValues.reduce((sum, v) => sum + (Number(v) || 0), 0);
+  if (total === 0) {
+    return <ChartEmptyState message="No data available for this period" />;
+  }
   const percentages = activeValues.map(v => total > 0 ? Math.round(((Number(v) || 0) / total) * 100) : 0);
 
   const cx = 100;
@@ -513,7 +544,7 @@ export const PopularServicesDonut = ({
               transform={`rotate(${rotation - 90} ${cx} ${cy})`}
               onMouseEnter={() => setHoveredSeg(idx)}
               onMouseLeave={() => setHoveredSeg(null)}
-              style={{ cursor: 'pointer', transition: 'all 0.2s ease', filter: isHovered ? 'brightness(1.2)' : 'none' }}
+              style={{ cursor: 'pointer', transition: 'all 0.2s ease', opacity: hoveredSeg === null || isHovered ? 1 : 0.7 }}
             />
           );
         })}
@@ -547,10 +578,9 @@ export const PopularServicesDonut = ({
             <span style={{
               width: 10, height: 10,
               background: colors[i % colors.length],
-              borderRadius: '2px',
+              borderRadius: '3px',
               display: 'inline-block',
-              boxShadow: hoveredSeg === i ? `0 0 6px ${colors[i % colors.length]}` : 'none',
-              transition: 'box-shadow 0.2s ease'
+              transition: 'opacity 0.2s ease'
             }} />
             <span style={{ color: 'var(--text-secondary)', fontFamily: 'var(--font-sans)' }}>{c}</span>
             <span style={{ color: 'var(--text-muted)', fontFamily: 'var(--font-sans)', marginLeft: 'auto', fontWeight: 600 }}>
