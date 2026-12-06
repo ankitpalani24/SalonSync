@@ -1050,51 +1050,6 @@ select option:active {
   position: relative;
 }
 
-/* Print Media Styles - Hide everything except the receipt modal */
-@media print {
-  body * {
-    visibility: hidden !important;
-  }
-  .print-receipt-modal,
-  .print-receipt-modal * {
-    visibility: visible !important;
-  }
-  .print-receipt-modal {
-    position: fixed !important;
-    top: 0 !important;
-    left: 0 !important;
-    width: 100% !important;
-    max-width: 100% !important;
-    max-height: none !important;
-    height: auto !important;
-    padding: 1cm !important;
-    margin: 0 !important;
-    box-shadow: none !important;
-    border: none !important;
-    background: #ffffff !important;
-    color: #000000 !important;
-    overflow: visible !important;
-    z-index: 999999 !important;
-  }
-  body, html {
-    background: #ffffff !important;
-    color: #000000 !important;
-    height: auto !important;
-    overflow: visible !important;
-  }
-  .print-receipt-modal button,
-  .print-receipt-modal .print-btn,
-  .print-receipt-modal .outline-btn {
-    display: none !important;
-    visibility: hidden !important;
-  }
-  .modal-backdrop-overlay {
-    background: transparent !important;
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
-  }
-}
-
 .main-header {
   position: sticky !important;
   top: 0 !important;
@@ -4485,31 +4440,92 @@ button:disabled {
   background: var(--accent-red-bg);
 }
 
-/* Print Media Query */
+/* Hidden on screen; visible exclusively during browser print via body.has-invoice-print */
+.invoice-print-portal {
+  display: none;
+}
+
+/* Unified Print Media Stylesheet (A4, multi-page safe, isolated print portal) */
 @media print {
-  body * {
-    visibility: hidden !important;
+  @page {
+    size: A4 portrait;
+    margin: 12mm;
   }
-  .billing-invoice-modal,
-  .billing-invoice-modal * {
-    visibility: visible !important;
+
+  html,
+  body {
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #1a1a1a !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
-  .billing-invoice-modal {
-    position: fixed !important;
-    top: 0 !important;
-    left: 0 !important;
+
+  /* When printing an invoice, hide the app shell/modal and print only the body-level portal */
+  body.has-invoice-print > *:not(.invoice-print-portal) {
+    display: none !important;
+  }
+
+  body.has-invoice-print > .invoice-print-portal {
+    display: block !important;
+    position: static !important;
     width: 100% !important;
     max-width: 100% !important;
     height: auto !important;
-    max-height: none !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  body.has-invoice-print .invoice-template-sheet {
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
     box-shadow: none !important;
     border-radius: 0 !important;
-    background: #fff !important;
-    overflow: visible !important;
   }
+
+  /* Clean pagination for multi-page tables */
+  table {
+    page-break-inside: auto;
+  }
+  thead {
+    display: table-header-group;
+  }
+  tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
   .billing-invoice-actions,
   .modal-backdrop-overlay {
     display: none !important;
+  }
+
+  /* Standard page printing (e.g. Staff Monthly/Yearly Report) when no invoice modal is open */
+  body:not(.has-invoice-print) .sidebar-container,
+  body:not(.has-invoice-print) .main-header,
+  body:not(.has-invoice-print) .toast-container,
+  body:not(.has-invoice-print) .no-print,
+  body:not(.has-invoice-print) .page-header button {
+    display: none !important;
+  }
+
+  body:not(.has-invoice-print) .app-container,
+  body:not(.has-invoice-print) .main-content,
+  body:not(.has-invoice-print) .page-container {
+    display: block !important;
+    width: 100% !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    margin: 0 !important;
+    padding: 0 !important;
   }
 }
 

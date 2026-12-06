@@ -63,6 +63,7 @@ const Expenses = () => {
   const [showModal, setShowModal] = useState(false);
   const [editingExpense, setEditingExpense] = useState(null);
   const [viewingReceipt, setViewingReceipt] = useState(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Expense Form State
   const [expCategory, setExpCategory] = useState('Rent');
@@ -246,30 +247,36 @@ const Expenses = () => {
 
   const handleFormSubmit = async (e) => {
     e.preventDefault();
+    if (isSubmitting) return;
     if (!expAmount || Number(expAmount) <= 0) {
       addToast('Please enter a valid expense amount', 'warning');
       return;
     }
 
-    const payload = {
-      category: expCategory,
-      amount: Number(expAmount),
-      description: expDescription,
-      date: expDate,
-      paymentMethod: expPaymentMethod,
-      vendor: expVendor,
-      receiptUrl: expReceiptUrl,
-      createdBy: currentUser?.name || 'Manager',
-      branchId: expBranchId || (currentBranch ? currentBranch._id : null)
-    };
+    setIsSubmitting(true);
+    try {
+      const payload = {
+        category: expCategory,
+        amount: Number(expAmount),
+        description: expDescription,
+        date: expDate,
+        paymentMethod: expPaymentMethod,
+        vendor: expVendor,
+        receiptUrl: expReceiptUrl,
+        createdBy: currentUser?.name || 'Manager',
+        branchId: expBranchId || (currentBranch ? currentBranch._id : null)
+      };
 
-    const res = editingExpense
-      ? await updateExpense(editingExpense._id, payload)
-      : await addExpense(payload);
+      const res = editingExpense
+        ? await updateExpense(editingExpense._id, payload)
+        : await addExpense(payload);
 
-    if (res) {
-      setShowModal(false);
-      resetForm();
+      if (res) {
+        setShowModal(false);
+        resetForm();
+      }
+    } finally {
+      setIsSubmitting(false);
     }
   };
 

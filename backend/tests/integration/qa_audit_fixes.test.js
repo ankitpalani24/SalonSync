@@ -357,4 +357,99 @@ describe('QA Audit Regression Suite — Dates, Customers, Staff, Lifecycle & Fin
     expect(histInv.finalAmount).toBe(2000);
     expect(histInv.services[0].price).toBe(2000);
   });
+
+  // 6. INVOICE REFUND RESTORES PRODUCT STOCK ONCE (IDEMPOTENT) & EXCLUDES REFUND FROM P&L REVENUE
+  test('refunding invoice restores product inventory once and marks invoice Refunded', async () => {
+    const product = await models.Product.create({
+      salonId: salonA._id,
+      name: 'QA Serum',
+      sku: 'QA-SRM-1',
+      quantity: 10,
+      purchasePrice: 300,
+      sellingPrice: 600
+    });
+
+    const invRes = await request(app)
+      .post('/api/invoices')
+      .set('Authorization', `Bearer ${ownerAToken}`)
+      .set('Idempotency-Key', 'qa-refund-inv-1')
+      .send({
+        customerId: customerA._id,
+        staffId: activeStaff._id,
+        branchId: branchA._id,
+        products: [{ productId: product._id, quantity: 3 }],
+        tax: 0,
+        discount: 0,
+        paymentMethod: 'UPI'
+      });
+    expect(invRes.status).toBe(201);
+    const invId = invRes.body.data._id;
+
+    let prodCheck = await models.Product.findById(product._id);
+    expect(prodCheck.quantity).toBe(7);
+
+    // First refund restores +3 stock -> back to 10
+    const refundRes1 = await request(app)
+      .post(`/api/invoices/${invId}/refund`)
+      .set('Authorization', `Bearer ${ownerAToken}`)
+      .set('Idempotency-Key', 'qa-refund-op-1');
+    expect(refundRes1.status).toBe(200);
+    expect(refundRes1.body.data.paymentStatus).toBe('Refunded');
+
+    prodCheck = await models.Product.findById(product._id);
+    expect(prodCheck.quantity).toBe(10);
+
+    // Second refund attempt must NOT double-restore stock
+    const refundRes2 = await request(app)
+      .post(`/api/invoices/${invId}/refund`)
+      .set('Authorization', `Bearer ${ownerAToken}`)
+      .set('Idempotency-Key', 'qa-refund-op-2');
+    expect(refundRes2.status).toBe(200);
+    prodCheck = await models.Product.findById(product._id);
+    expect(prodCheck.quantity).toBe(10);
+
+    const movements = await models.InventoryMovement.find({ referenceId: invId, type: 'REFUND' });
+    expect(movements.length).toBe(1);
+    expect(movements[0].changeQuantity).toBe(3);
+
+    // Dashboard P&L stats exclude refunded invoice revenue
+    const pnlRes = await request(app)
+      .get('/api/dashboard/stats')
+      .set('Authorization', `Bearer ${ownerAToken}`);
+    expect(pnlRes.status).toBe(200);
+    expect(pnlRes.body.data.todayRevenue).toBe(0);
+  });
+
+  // 7. PASSWORD CHANGE ENDPOINT HASHES PASSWORD & ROTATES TOKEN VERSION
+  test('POST /api/auth/change-password validates current password, enforces length, updates hash and rotates tokenVersion', async () => {
+    const bcrypt = require('bcryptjs');
+    const hashed = await bcrypt.hash('OldPass123!', 10);
+    await models.User.findByIdAndUpdate(ownerA._id, { password: hashed, tokenVersion: 1 });
+
+    // Wrong current password rejected
+    const badRes = await request(app)
+      .post('/api/auth/change-password')
+      .set('Authorization', `Bearer ${ownerAToken}`)
+      .send({ currentPassword: 'WrongPassword!', newPassword: 'NewPassword123!' });
+    expect(badRes.status).toBe(401);
+
+    // Too-short new password rejected
+    const shortRes = await request(app)
+      .post('/api/auth/change-password')
+      .set('Authorization', `Bearer ${ownerAToken}`)
+      .send({ currentPassword: 'OldPass123!', newPassword: 'short' });
+    expect(shortRes.status).toBe(400);
+
+    // Valid password update rotates tokenVersion and returns new token
+    const okRes = await request(app)
+      .post('/api/auth/change-password')
+      .set('Authorization', `Bearer ${ownerAToken}`)
+      .send({ currentPassword: 'OldPass123!', newPassword: 'NewStrongPass99!' });
+    expect(okRes.status).toBe(200);
+    expect(okRes.body.token).toBeTruthy();
+
+    const updatedUser = await models.User.findById(ownerA._id);
+    expect(updatedUser.tokenVersion).toBe(2);
+    expect(await bcrypt.compare('NewStrongPass99!', updatedUser.password)).toBe(true);
+  });
 });

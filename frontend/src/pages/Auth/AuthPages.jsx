@@ -72,34 +72,83 @@ const AuthPages = ({ defaultView = 'login', onAuthSuccess, onBackToLanding }) =>
     }
   };
 
-  const handleForgotSubmit = (e) => {
+  const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
+
+  const handleForgotSubmit = async (e) => {
     e.preventDefault();
     setLoading(true);
-    setTimeout(() => {
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const res = await fetch(`${API_URL}/auth/forgot-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        setSuccessMsg(data.message || 'Verification instructions sent to your email.');
+        setView('otp');
+      } else {
+        setErrorMsg(
+          data.message
+            ? `${data.message}. Please sign in and use Change Password inside your Profile, or ask your administrator.`
+            : 'Self-service email/OTP reset is not yet configured on this server.'
+        );
+      }
+    } catch {
+      setErrorMsg('Unable to reach authentication server. Please try again later.');
+    } finally {
       setLoading(false);
-      setSuccessMsg('A 6-digit OTP code has been sent to your email.');
-      setView('otp');
-    }, 1000);
+    }
   };
 
-  const handleOtpSubmit = (e) => {
+  const handleOtpSubmit = async (e) => {
     e.preventDefault();
     setLoading(true);
-    setTimeout(() => {
+    setErrorMsg('');
+    try {
+      const res = await fetch(`${API_URL}/auth/verify-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, otp })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        setSuccessMsg('OTP Code verified. Please choose a new password.');
+        setView('reset');
+      } else {
+        setErrorMsg(data.message || 'OTP verification is not yet enabled.');
+      }
+    } catch {
+      setErrorMsg('Unable to reach authentication server.');
+    } finally {
       setLoading(false);
-      setSuccessMsg('OTP Code verified. Please choose a new password.');
-      setView('reset');
-    }, 1000);
+    }
   };
 
-  const handleResetSubmit = (e) => {
+  const handleResetSubmit = async (e) => {
     e.preventDefault();
     setLoading(true);
-    setTimeout(() => {
+    setErrorMsg('');
+    try {
+      const res = await fetch(`${API_URL}/auth/reset-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, otp, newPassword })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        setView('login');
+        setSuccessMsg('Password has been reset successfully. You can now login.');
+      } else {
+        setErrorMsg(data.message || 'Password reset is not yet enabled.');
+      }
+    } catch {
+      setErrorMsg('Unable to reach authentication server.');
+    } finally {
       setLoading(false);
-      setView('login');
-      setSuccessMsg('Password has been reset successfully. You can now login.');
-    }, 1000);
+    }
   };
 
   return (
@@ -545,8 +594,8 @@ const AuthPages = ({ defaultView = 'login', onAuthSuccess, onBackToLanding }) =>
               </div>
             </div>
             
-            <button type="submit" className="gold-btn" style={{ width: '100%', justifyContent: 'center' }}>
-              Send OTP Code
+            <button type="submit" disabled={loading} className="gold-btn" style={{ width: '100%', justifyContent: 'center' }}>
+              {loading ? 'Checking availability...' : 'Request Password Reset'}
             </button>
 
             <div style={{ textAlign: 'center', marginTop: '1.5rem' }}>

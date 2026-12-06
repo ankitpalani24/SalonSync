@@ -247,6 +247,7 @@ describe('SalonSync API Idempotency & Distributed Deduplication Suite', () => {
   // TEST 5: Cross-Tenant Idempotency Key Isolation
   test('Multi-Tenant Isolation: Same idempotency key used across two different salons executes independently without collision', async () => {
     const sharedKey = 'common-pos-key-0001';
+    const futureDate = new Date(Date.now() + 7 * 86400000).toISOString().split('T')[0];
 
     // Tenant A creates appointment
     const resA = await request(app)
@@ -257,7 +258,7 @@ describe('SalonSync API Idempotency & Distributed Deduplication Suite', () => {
         customerId: customerA._id,
         staffId: staffA._id,
         branchId: branchA._id,
-        date: '2026-12-01',
+        date: futureDate,
         time: '10:00'
       });
     expect(resA.status).toBe(201);
@@ -284,7 +285,7 @@ describe('SalonSync API Idempotency & Distributed Deduplication Suite', () => {
         customerId: customerB._id,
         staffId: staffB._id,
         branchId: branchB._id,
-        date: '2026-12-01',
+        date: futureDate,
         time: '10:00'
       });
 

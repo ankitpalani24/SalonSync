@@ -2131,7 +2131,8 @@ export const AppProvider = ({ children }) => {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`
+            'Authorization': `Bearer ${token}`,
+            'Idempotency-Key': generateIdempotencyKey()
           },
           body: JSON.stringify({
             customerId,
@@ -2355,6 +2356,36 @@ export const AppProvider = ({ children }) => {
     } catch (err) {
       console.error('Error creating invoice on backend:', err);
       addToast('Network error while generating invoice.', 'error');
+      return null;
+    }
+  };
+
+  const refundInvoice = async (invoiceId) => {
+    try {
+      const token = localStorage.getItem('token');
+      if (!token) {
+        addToast('You must be signed in to refund invoices.', 'error');
+        return null;
+      }
+      const res = await fetch(`${API_URL}/invoices/${invoiceId}/refund`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`,
+          'Idempotency-Key': generateIdempotencyKey()
+        }
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        await syncBackendData(token);
+        addToast(data.message || 'Invoice refunded and stock restored.', 'success');
+        return data.data;
+      }
+      addToast(data.message || 'Failed to refund invoice.', 'error');
+      return null;
+    } catch (err) {
+      console.error('Error refunding invoice:', err);
+      addToast('Network error while refunding invoice.', 'error');
       return null;
     }
   };
@@ -2586,6 +2617,33 @@ export const AppProvider = ({ children }) => {
     }
   };
 
+  const changePassword = async (currentPassword, newPassword) => {
+    try {
+      const token = localStorage.getItem('token');
+      if (!token) {
+        return { success: false, message: 'You must be signed in to change your password.' };
+      }
+      const res = await fetch(`${API_URL}/auth/change-password`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({ currentPassword, newPassword })
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        if (data.token) localStorage.setItem('token', data.token);
+        addToast('Password updated successfully!', 'success');
+        return { success: true, message: data.message };
+      }
+      return { success: false, message: data.message || 'Failed to update password.' };
+    } catch (err) {
+      console.error('Error changing password:', err);
+      return { success: false, message: 'Network error while updating password.' };
+    }
+  };
+
   const hasPermission = (permission) => {
     if (!currentUser || !currentUser.role) return false;
     const userPerms = ROLE_PERMISSIONS[currentUser.role] || [];
@@ -2619,7 +2677,7 @@ export const AppProvider = ({ children }) => {
       currentSalon, setCurrentSalon,
       currentBranch, setCurrentBranch,
       db, setDb,
-      login, signup, logout,
+      login, signup, logout, changePassword,
       tenantFilter,
       hasPermission,
       PERMISSIONS,
@@ -2631,7 +2689,7 @@ export const AppProvider = ({ children }) => {
       // Services & packages
       addService, updateService, deleteService, addPackage,
       // Finance & Inventory
-      addExpense, updateExpense, deleteExpense, fetchFinancialAnalytics, fetchFinancialReconciliation, fetchDashboardStats, fetchFranchiseOverview, fetchExpensesWithFilters, syncBackendData, addProduct, updateProduct, updateProductQuantity, deleteProduct, addSupplier, createInvoice,
+      addExpense, updateExpense, deleteExpense, fetchFinancialAnalytics, fetchFinancialReconciliation, fetchDashboardStats, fetchFranchiseOverview, fetchExpensesWithFilters, syncBackendData, addProduct, updateProduct, updateProductQuantity, deleteProduct, addSupplier, createInvoice, refundInvoice,
       // HR & Performance
       addStaff, updateStaff, deleteStaff, clockInStaff, clockOutStaff,
       addReview, canViewStaffSalary, getStaffPerformanceMetrics,

@@ -46,7 +46,14 @@ const PageLoadingFallback = () => (
 );
 
 function App() {
-  const { currentUser, logout, db, currentBranch, currentSalon, hasPermission, PERMISSIONS } = useApp();
+  const { currentUser, logout, changePassword, db, currentBranch, currentSalon, hasPermission, PERMISSIONS } = useApp();
+
+  const [showChangePwd, setShowChangePwd] = useState(false);
+  const [currPwd, setCurrPwd] = useState('');
+  const [newPwd, setNewPwd] = useState('');
+  const [confirmPwd, setConfirmPwd] = useState('');
+  const [pwdError, setPwdError] = useState('');
+  const [pwdSaving, setPwdSaving] = useState(false);
 
   const [activePage, setActivePage] = useState(() => {
     try {
@@ -177,10 +184,22 @@ function App() {
           'subscription': PERMISSIONS.REPORTS_VIEW,
           'marketing': null
         };
+        const pageRolesMap = {
+          'marketing': ['SALON_OWNER', 'FRANCHISE_OWNER'],
+          'subscription': ['SALON_OWNER', 'FRANCHISE_OWNER', 'SUPER_ADMIN'],
+          'franchise': ['SALON_OWNER', 'FRANCHISE_OWNER', 'SUPER_ADMIN'],
+          'permissions': ['SALON_OWNER', 'FRANCHISE_OWNER', 'SUPER_ADMIN'],
+          'audit-logs': ['SALON_OWNER', 'FRANCHISE_OWNER', 'SUPER_ADMIN']
+        };
         const reqPerm = pagePermissionMap[activePage];
+        const reqRoles = pageRolesMap[activePage];
         if (activePage === 'landing' || activePage === 'login' || activePage === 'signup') {
           handleNavigate('dashboard');
-        } else if (activePage === 'super-admin' || (reqPerm && !hasPermission(reqPerm))) {
+        } else if (
+          activePage === 'super-admin' ||
+          (reqPerm && !hasPermission(reqPerm)) ||
+          (reqRoles && !reqRoles.includes(currentUser.role))
+        ) {
           handleNavigate('dashboard');
         }
       }
@@ -427,6 +446,59 @@ function App() {
                   </div>
                 )}
                 
+                {/* Password Management */}
+                {changePassword && (
+                  <div style={{ marginTop: '0.5rem', borderTop: '1px solid var(--border-light)', paddingTop: '0.75rem' }}>
+                    <button
+                      type="button"
+                      onClick={() => { setShowChangePwd(prev => !prev); setPwdError(''); }}
+                      className="outline-btn"
+                      style={{ width: '100%', justifyContent: 'center', fontSize: '0.8rem', padding: '0.5rem' }}
+                    >
+                      {showChangePwd ? 'Hide Password Form' : 'Change Password'}
+                    </button>
+                    {showChangePwd && (
+                      <form
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          if (pwdSaving) return;
+                          setPwdError('');
+                          if (newPwd.length < 8) {
+                            setPwdError('New password must be at least 8 characters.');
+                            return;
+                          }
+                          if (newPwd !== confirmPwd) {
+                            setPwdError('New passwords do not match.');
+                            return;
+                          }
+                          setPwdSaving(true);
+                          const res = await changePassword(currPwd, newPwd);
+                          setPwdSaving(false);
+                          if (res?.success) {
+                            setCurrPwd(''); setNewPwd(''); setConfirmPwd('');
+                            setShowChangePwd(false);
+                          } else {
+                            setPwdError(res?.message || 'Failed to update password.');
+                          }
+                        }}
+                        style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginTop: '0.75rem' }}
+                      >
+                        {pwdError && (
+                          <div style={{ color: 'var(--accent-red)', fontSize: '0.75rem', background: 'var(--accent-red-bg)', padding: '0.45rem 0.6rem', borderRadius: '6px' }}>
+                            {pwdError}
+                          </div>
+                        )}
+                        <input type="password" required placeholder="Current Password" className="form-control" value={currPwd} onChange={e => setCurrPwd(e.target.value)} style={{ fontSize: '0.8rem', padding: '0.5rem 0.7rem' }} />
+                        <input type="password" required minLength={8} placeholder="New Password (min 8 chars)" className="form-control" value={newPwd} onChange={e => setNewPwd(e.target.value)} style={{ fontSize: '0.8rem', padding: '0.5rem 0.7rem' }} />
+                        <input type="password" required minLength={8} placeholder="Confirm New Password" className="form-control" value={confirmPwd} onChange={e => setConfirmPwd(e.target.value)} style={{ fontSize: '0.8rem', padding: '0.5rem 0.7rem' }} />
+                        <button type="submit" disabled={pwdSaving} className="gold-btn" style={{ justifyContent: 'center', fontSize: '0.8rem', padding: '0.5rem' }}>
+                          {pwdSaving ? 'Updating...' : 'Update Password'}
+                        </button>
+                      </form>
+                    )}
+                  </div>
+                )}
+
                 <button
                   onClick={() => {
                     setShowProfileModal(false);

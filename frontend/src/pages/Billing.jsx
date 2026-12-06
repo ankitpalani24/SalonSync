@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Plus, Trash2, Printer, Send, CreditCard, Sparkles, User, FileText, ShoppingBag,
   QrCode, X, Download, Mail, MessageSquare, Search, Filter, Calendar,
   ArrowUpRight, ArrowDownRight, TrendingUp, Receipt, IndianRupee, Clock,
-  CheckCircle2, ChevronDown, Eye, Share2, Building2, Phone, MapPin
+  CheckCircle2, ChevronDown, Eye, Share2, Building2, Phone, MapPin, RotateCcw
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { formatCurrency, formatPercent, formatNumber } from '../utils/formatters';
@@ -57,7 +58,14 @@ const generateQRDataURL = (text) => {
 // ═══════════════════════════════════════════════════════════════════════════════
 // PROFESSIONAL INVOICE TEMPLATE COMPONENT (used for modal, print, PDF)
 // ═══════════════════════════════════════════════════════════════════════════════
-const InvoiceTemplate = React.forwardRef(({ invoice, customer, salon, branch, staffName }, ref) => {
+export const InvoiceTemplate = React.forwardRef(({ invoice, customer, salon, branch, staffName }, ref) => {
+  const [logoError, setLogoError] = useState(false);
+  const logoSrc = salon?.logoUrl || '/salonsync-icon.png';
+
+  useEffect(() => {
+    setLogoError(false);
+  }, [logoSrc]);
+
   if (!invoice) return null;
   const salonName = salon?.name || 'SalonSync';
   const salonAddr = branch ? `${branch.name}${branch.address ? ', ' + branch.address : ''}${branch.city ? ', ' + branch.city : ''}` : (salon?.address || '');
@@ -73,11 +81,19 @@ const InvoiceTemplate = React.forwardRef(({ invoice, customer, salon, branch, st
   const subTotal = (servicesTotal + productsTotal) || Number(invoice.finalAmount) || 0;
   const taxPercent = Number(invoice.tax) || 0;
   const taxAmt = Math.round(subTotal * (taxPercent / 100));
+  const discountVal = Number(invoice.discount) || 0;
+  const loyaltyDiscountVal = Number(invoice.loyaltyPointsRedeemed) || 0;
+  const paymentStatus = invoice.paymentStatus || 'Paid';
+  const statusColor = paymentStatus === 'Refunded'
+    ? '#c62828'
+    : (paymentStatus === 'Pending' || paymentStatus === 'Partial')
+      ? '#e65100'
+      : '#2e7d32';
 
   return (
-    <div ref={ref} style={{
+    <div ref={ref} className="invoice-template-sheet" style={{
       width: '100%',
-      maxWidth: '650px',
+      maxWidth: '720px',
       margin: '0 auto',
       background: '#ffffff',
       color: '#1a1a1a',
@@ -87,96 +103,110 @@ const InvoiceTemplate = React.forwardRef(({ invoice, customer, salon, branch, st
     }}>
       {/* ── INVOICE HEADER ─────────────────────────────────── */}
       <div style={{
-        background: 'linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%)',
+        background: '#1a231c',
         color: '#ffffff',
-        padding: '28px 32px',
-        borderRadius: '12px 12px 0 0',
-        position: 'relative',
-        overflow: 'hidden'
+        padding: '24px 32px',
+        borderRadius: '10px 10px 0 0',
+        borderBottom: '3px solid #708238'
       }}>
-        {/* Decorative circles */}
-        <div style={{ position: 'absolute', top: '-30px', right: '-30px', width: '120px', height: '120px', borderRadius: '50%', background: 'rgba(255,255,255,0.03)' }} />
-        <div style={{ position: 'absolute', bottom: '-40px', left: '40%', width: '160px', height: '160px', borderRadius: '50%', background: 'rgba(255,255,255,0.02)' }} />
-
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', position: 'relative', zIndex: 1 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '16px' }}>
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '8px' }}>
-              <div style={{
-                width: '48px', height: '48px', borderRadius: '10px',
-                background: 'linear-gradient(135deg, #708238 0%, #5b6d2b 100%)',
-                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                fontSize: '18px', fontWeight: '800', color: '#fff', letterSpacing: '1px'
-              }}>SS</div>
+              {!logoError ? (
+                <img
+                  src={logoSrc}
+                  alt={`${salonName} logo`}
+                  crossOrigin="anonymous"
+                  onError={() => setLogoError(true)}
+                  style={{
+                    width: '48px', height: '48px', borderRadius: '10px',
+                    objectFit: 'contain', background: '#ffffff', padding: '4px',
+                    border: '1px solid rgba(255,255,255,0.2)'
+                  }}
+                />
+              ) : (
+                <div style={{
+                  width: '48px', height: '48px', borderRadius: '10px',
+                  background: '#708238',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  fontSize: '18px', fontWeight: '800', color: '#fff', letterSpacing: '1px'
+                }}>
+                  {salonName.slice(0, 2).toUpperCase()}
+                </div>
+              )}
               <div>
-                <h1 style={{ fontSize: '22px', fontWeight: '700', margin: 0, letterSpacing: '0.5px' }}>{salonName}</h1>
-                <p style={{ fontSize: '11px', color: 'rgba(255,255,255,0.7)', margin: 0 }}>{salon?.businessType || 'Premium Salon & Spa'}</p>
+                <h1 style={{ fontSize: '22px', fontWeight: '700', margin: 0, letterSpacing: '0.5px', color: '#ffffff' }}>{salonName}</h1>
+                <p style={{ fontSize: '11px', color: 'rgba(255,255,255,0.75)', margin: 0 }}>{salon?.businessType || 'Salon & Spa'}</p>
               </div>
             </div>
-            {salonAddr && <p style={{ fontSize: '11px', color: 'rgba(255,255,255,0.6)', margin: '4px 0 0', display: 'flex', alignItems: 'center', gap: '4px' }}>📍 {salonAddr}</p>}
-            {salonPhone && <p style={{ fontSize: '11px', color: 'rgba(255,255,255,0.6)', margin: '2px 0 0' }}>📞 {salonPhone}</p>}
-            {gst && <p style={{ fontSize: '11px', color: 'rgba(255,255,255,0.5)', margin: '2px 0 0' }}>GSTIN: {gst}</p>}
+            {salonAddr && <p style={{ fontSize: '11px', color: 'rgba(255,255,255,0.75)', margin: '4px 0 0' }}>{salonAddr}</p>}
+            {salonPhone && <p style={{ fontSize: '11px', color: 'rgba(255,255,255,0.75)', margin: '2px 0 0' }}>Tel: {salonPhone}</p>}
+            {gst && <p style={{ fontSize: '11px', color: 'rgba(255,255,255,0.65)', margin: '2px 0 0' }}>GSTIN: {gst}</p>}
           </div>
           <div style={{ textAlign: 'right' }}>
             <div style={{
-              background: 'rgba(255,255,255,0.1)', backdropFilter: 'blur(10px)',
-              border: '1px solid rgba(255,255,255,0.15)', borderRadius: '8px',
+              background: 'rgba(255,255,255,0.08)',
+              border: '1px solid rgba(255,255,255,0.18)', borderRadius: '8px',
               padding: '12px 16px'
             }}>
-              <p style={{ fontSize: '10px', color: 'rgba(255,255,255,0.5)', textTransform: 'uppercase', letterSpacing: '2px', margin: '0 0 4px' }}>Tax Invoice</p>
+              <p style={{ fontSize: '10px', color: 'rgba(255,255,255,0.7)', textTransform: 'uppercase', letterSpacing: '2px', margin: '0 0 4px' }}>Tax Invoice</p>
               <p style={{ fontSize: '18px', fontWeight: '700', color: '#fff', margin: 0 }}>#{invoice.invoiceNumber}</p>
-              <p style={{ fontSize: '11px', color: 'rgba(255,255,255,0.6)', margin: '4px 0 0' }}>{formatDateTime(invoice.createdAt)}</p>
+              <p style={{ fontSize: '11px', color: 'rgba(255,255,255,0.75)', margin: '4px 0 0' }}>{formatDateTime(invoice.createdAt)}</p>
             </div>
           </div>
         </div>
       </div>
 
       {/* ── BILL TO / PAYMENT INFO ─────────────────────────── */}
-      <div style={{ padding: '24px 32px', display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid #eef0f2' }}>
+      <div style={{ padding: '20px 32px', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '16px', borderBottom: '1px solid #eef0f2' }}>
         <div>
-          <p style={{ fontSize: '10px', color: '#999', textTransform: 'uppercase', letterSpacing: '1.5px', marginBottom: '6px', fontWeight: '600' }}>Bill To</p>
+          <p style={{ fontSize: '10px', color: '#666', textTransform: 'uppercase', letterSpacing: '1.5px', marginBottom: '6px', fontWeight: '600' }}>Bill To</p>
           <p style={{ fontSize: '15px', fontWeight: '700', color: '#1a1a1a', margin: '0 0 4px' }}>{custName}</p>
-          {custPhone && <p style={{ fontSize: '12px', color: '#666', margin: '2px 0' }}>📱 {custPhone}</p>}
-          {custEmail && <p style={{ fontSize: '12px', color: '#666', margin: '2px 0' }}>✉ {custEmail}</p>}
+          {custPhone && <p style={{ fontSize: '12px', color: '#555', margin: '2px 0' }}>Phone: {custPhone}</p>}
+          {custEmail && <p style={{ fontSize: '12px', color: '#555', margin: '2px 0' }}>Email: {custEmail}</p>}
+          {staffName && <p style={{ fontSize: '11px', color: '#666', margin: '6px 0 0' }}>Served By: <strong>{staffName}</strong></p>}
         </div>
         <div style={{ textAlign: 'right' }}>
-          <p style={{ fontSize: '10px', color: '#999', textTransform: 'uppercase', letterSpacing: '1.5px', marginBottom: '6px', fontWeight: '600' }}>Payment Info</p>
+          <p style={{ fontSize: '10px', color: '#666', textTransform: 'uppercase', letterSpacing: '1.5px', marginBottom: '6px', fontWeight: '600' }}>Payment Info</p>
           <div style={{
             display: 'inline-flex', alignItems: 'center', gap: '6px',
             background: invoice.paymentMethod === 'UPI' ? '#e8f5e9' : invoice.paymentMethod === 'Card' ? '#e3f2fd' : '#fff3e0',
             color: invoice.paymentMethod === 'UPI' ? '#2e7d32' : invoice.paymentMethod === 'Card' ? '#1565c0' : '#e65100',
             padding: '5px 12px', borderRadius: '20px', fontSize: '12px', fontWeight: '600'
           }}>
-            <CreditCard size={13} /> {invoice.paymentMethod}
+            <CreditCard size={13} /> {invoice.paymentMethod || 'Cash'}
           </div>
-          <p style={{ fontSize: '12px', color: '#666', margin: '6px 0 0' }}>Status: <span style={{ color: '#2e7d32', fontWeight: '600' }}>PAID</span></p>
+          <p style={{ fontSize: '12px', color: '#555', margin: '6px 0 0' }}>
+            Status: <span style={{ color: statusColor, fontWeight: '700', textTransform: 'uppercase' }}>{paymentStatus}</span>
+          </p>
         </div>
       </div>
 
       {/* ── SERVICES TABLE ─────────────────────────────────── */}
       {invoice.services && invoice.services.length > 0 && (
-        <div style={{ padding: '20px 32px 0' }}>
-          <p style={{ fontSize: '10px', color: '#999', textTransform: 'uppercase', letterSpacing: '1.5px', marginBottom: '10px', fontWeight: '600' }}>Services</p>
+        <div style={{ padding: '18px 32px 0' }}>
+          <p style={{ fontSize: '10px', color: '#666', textTransform: 'uppercase', letterSpacing: '1.5px', marginBottom: '8px', fontWeight: '600' }}>Services</p>
           <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-            <thead>
-              <tr style={{ borderBottom: '2px solid #1a1a2e' }}>
-                <th style={{ textAlign: 'left', padding: '8px 0', fontSize: '11px', fontWeight: '700', color: '#1a1a2e', textTransform: 'uppercase', letterSpacing: '0.5px' }}>#</th>
-                <th style={{ textAlign: 'left', padding: '8px 0', fontSize: '11px', fontWeight: '700', color: '#1a1a2e', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Service</th>
-                <th style={{ textAlign: 'center', padding: '8px 0', fontSize: '11px', fontWeight: '700', color: '#1a1a2e', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Qty</th>
-                <th style={{ textAlign: 'right', padding: '8px 0', fontSize: '11px', fontWeight: '700', color: '#1a1a2e', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Rate</th>
-                <th style={{ textAlign: 'right', padding: '8px 0', fontSize: '11px', fontWeight: '700', color: '#1a1a2e', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Amount</th>
+            <thead style={{ display: 'table-header-group' }}>
+              <tr style={{ borderBottom: '2px solid #1a231c' }}>
+                <th style={{ textAlign: 'left', padding: '8px 0', fontSize: '11px', fontWeight: '700', color: '#1a231c', textTransform: 'uppercase', letterSpacing: '0.5px' }}>#</th>
+                <th style={{ textAlign: 'left', padding: '8px 0', fontSize: '11px', fontWeight: '700', color: '#1a231c', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Service</th>
+                <th style={{ textAlign: 'center', padding: '8px 0', fontSize: '11px', fontWeight: '700', color: '#1a231c', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Qty</th>
+                <th style={{ textAlign: 'right', padding: '8px 0', fontSize: '11px', fontWeight: '700', color: '#1a231c', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Rate</th>
+                <th style={{ textAlign: 'right', padding: '8px 0', fontSize: '11px', fontWeight: '700', color: '#1a231c', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Amount</th>
               </tr>
             </thead>
             <tbody>
               {invoice.services.map((item, idx) => (
-                <tr key={`srv-${idx}`} style={{ borderBottom: '1px solid #f0f0f0' }}>
-                  <td style={{ padding: '10px 0', fontSize: '12px', color: '#888' }}>{idx + 1}</td>
-                  <td style={{ padding: '10px 0' }}>
+                <tr key={`srv-${idx}`} style={{ borderBottom: '1px solid #f0f0f0', breakInside: 'avoid', pageBreakInside: 'avoid' }}>
+                  <td style={{ padding: '9px 0', fontSize: '12px', color: '#666' }}>{idx + 1}</td>
+                  <td style={{ padding: '9px 0' }}>
                     <span style={{ fontWeight: '600', color: '#1a1a1a' }}>{item.name || 'Salon Treatment'}</span>
-                    {item.category && <span style={{ display: 'block', fontSize: '10px', color: '#999' }}>{item.category}</span>}
+                    {item.category && <span style={{ display: 'block', fontSize: '10px', color: '#777' }}>{item.category}</span>}
                   </td>
-                  <td style={{ padding: '10px 0', textAlign: 'center', color: '#555' }}>{item.quantity || 1}</td>
-                  <td style={{ padding: '10px 0', textAlign: 'right', color: '#555' }}>{formatCurrency(item.price)}</td>
-                  <td style={{ padding: '10px 0', textAlign: 'right', fontWeight: '600', color: '#1a1a1a' }}>{formatCurrency((Number(item.price) || 0) * (Number(item.quantity) || 1))}</td>
+                  <td style={{ padding: '9px 0', textAlign: 'center', color: '#444' }}>{item.quantity || 1}</td>
+                  <td style={{ padding: '9px 0', textAlign: 'right', color: '#444' }}>{formatCurrency(item.price)}</td>
+                  <td style={{ padding: '9px 0', textAlign: 'right', fontWeight: '600', color: '#1a1a1a' }}>{formatCurrency((Number(item.price) || 0) * (Number(item.quantity) || 1))}</td>
                 </tr>
               ))}
             </tbody>
@@ -186,28 +216,28 @@ const InvoiceTemplate = React.forwardRef(({ invoice, customer, salon, branch, st
 
       {/* ── PRODUCTS TABLE ─────────────────────────────────── */}
       {invoice.products && invoice.products.length > 0 && (
-        <div style={{ padding: '20px 32px 0' }}>
-          <p style={{ fontSize: '10px', color: '#999', textTransform: 'uppercase', letterSpacing: '1.5px', marginBottom: '10px', fontWeight: '600' }}>Products</p>
+        <div style={{ padding: '18px 32px 0' }}>
+          <p style={{ fontSize: '10px', color: '#666', textTransform: 'uppercase', letterSpacing: '1.5px', marginBottom: '8px', fontWeight: '600' }}>Products</p>
           <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-            <thead>
-              <tr style={{ borderBottom: '2px solid #1a1a2e' }}>
-                <th style={{ textAlign: 'left', padding: '8px 0', fontSize: '11px', fontWeight: '700', color: '#1a1a2e', textTransform: 'uppercase', letterSpacing: '0.5px' }}>#</th>
-                <th style={{ textAlign: 'left', padding: '8px 0', fontSize: '11px', fontWeight: '700', color: '#1a1a2e', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Product</th>
-                <th style={{ textAlign: 'center', padding: '8px 0', fontSize: '11px', fontWeight: '700', color: '#1a1a2e', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Qty</th>
-                <th style={{ textAlign: 'right', padding: '8px 0', fontSize: '11px', fontWeight: '700', color: '#1a1a2e', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Rate</th>
-                <th style={{ textAlign: 'right', padding: '8px 0', fontSize: '11px', fontWeight: '700', color: '#1a1a2e', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Amount</th>
+            <thead style={{ display: 'table-header-group' }}>
+              <tr style={{ borderBottom: '2px solid #1a231c' }}>
+                <th style={{ textAlign: 'left', padding: '8px 0', fontSize: '11px', fontWeight: '700', color: '#1a231c', textTransform: 'uppercase', letterSpacing: '0.5px' }}>#</th>
+                <th style={{ textAlign: 'left', padding: '8px 0', fontSize: '11px', fontWeight: '700', color: '#1a231c', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Product</th>
+                <th style={{ textAlign: 'center', padding: '8px 0', fontSize: '11px', fontWeight: '700', color: '#1a231c', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Qty</th>
+                <th style={{ textAlign: 'right', padding: '8px 0', fontSize: '11px', fontWeight: '700', color: '#1a231c', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Rate</th>
+                <th style={{ textAlign: 'right', padding: '8px 0', fontSize: '11px', fontWeight: '700', color: '#1a231c', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Amount</th>
               </tr>
             </thead>
             <tbody>
               {invoice.products.map((item, idx) => (
-                <tr key={`prod-${idx}`} style={{ borderBottom: '1px solid #f0f0f0' }}>
-                  <td style={{ padding: '10px 0', fontSize: '12px', color: '#888' }}>{idx + 1}</td>
-                  <td style={{ padding: '10px 0' }}>
+                <tr key={`prod-${idx}`} style={{ borderBottom: '1px solid #f0f0f0', breakInside: 'avoid', pageBreakInside: 'avoid' }}>
+                  <td style={{ padding: '9px 0', fontSize: '12px', color: '#666' }}>{idx + 1}</td>
+                  <td style={{ padding: '9px 0' }}>
                     <span style={{ fontWeight: '600', color: '#1a1a1a' }}>{item.name || 'Retail Product'}</span>
                   </td>
-                  <td style={{ padding: '10px 0', textAlign: 'center', color: '#555' }}>{item.quantity || 1}</td>
-                  <td style={{ padding: '10px 0', textAlign: 'right', color: '#555' }}>{formatCurrency(item.price)}</td>
-                  <td style={{ padding: '10px 0', textAlign: 'right', fontWeight: '600', color: '#1a1a1a' }}>{formatCurrency((Number(item.price) || 0) * (Number(item.quantity) || 1))}</td>
+                  <td style={{ padding: '9px 0', textAlign: 'center', color: '#444' }}>{item.quantity || 1}</td>
+                  <td style={{ padding: '9px 0', textAlign: 'right', color: '#444' }}>{formatCurrency(item.price)}</td>
+                  <td style={{ padding: '9px 0', textAlign: 'right', fontWeight: '600', color: '#1a1a1a' }}>{formatCurrency((Number(item.price) || 0) * (Number(item.quantity) || 1))}</td>
                 </tr>
               ))}
             </tbody>
@@ -216,32 +246,38 @@ const InvoiceTemplate = React.forwardRef(({ invoice, customer, salon, branch, st
       )}
 
       {/* ── TOTALS & QR ────────────────────────────────────── */}
-      <div style={{ padding: '24px 32px', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', gap: '24px' }}>
+      <div style={{ padding: '24px 32px', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', gap: '24px', breakInside: 'avoid', pageBreakInside: 'avoid' }}>
         {/* QR Code */}
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px' }}>
-          <img src={qrImg} alt="Payment QR" style={{ width: '100px', height: '100px', border: '3px solid #1a1a2e', borderRadius: '8px', padding: '4px', background: '#fff' }} />
-          <span style={{ fontSize: '9px', color: '#999', textTransform: 'uppercase', letterSpacing: '1px' }}>Scan to Pay</span>
+          <img src={qrImg} alt="Payment QR" style={{ width: '96px', height: '96px', border: '2px solid #1a231c', borderRadius: '8px', padding: '4px', background: '#fff' }} />
+          <span style={{ fontSize: '9px', color: '#666', textTransform: 'uppercase', letterSpacing: '1px' }}>Scan to Pay</span>
         </div>
 
         {/* Totals */}
         <div style={{ flex: 1, maxWidth: '280px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 0', fontSize: '13px', color: '#555' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', padding: '5px 0', fontSize: '13px', color: '#444' }}>
             <span>Subtotal</span>
             <span>{formatCurrency(subTotal)}</span>
           </div>
-          {Number(invoice.discount) > 0 && (
-            <div style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 0', fontSize: '13px', color: '#e53935' }}>
+          {discountVal > 0 && (
+            <div style={{ display: 'flex', justifyContent: 'space-between', padding: '5px 0', fontSize: '13px', color: '#c62828' }}>
               <span>Discount</span>
-              <span>- {formatCurrency(invoice.discount)}</span>
+              <span>- {formatCurrency(discountVal)}</span>
             </div>
           )}
-          <div style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 0', fontSize: '13px', color: '#555' }}>
-            <span>GST ({invoice.tax}%)</span>
+          {loyaltyDiscountVal > 0 && (
+            <div style={{ display: 'flex', justifyContent: 'space-between', padding: '5px 0', fontSize: '13px', color: '#2e7d32' }}>
+              <span>Loyalty Redeemed</span>
+              <span>- {formatCurrency(loyaltyDiscountVal)}</span>
+            </div>
+          )}
+          <div style={{ display: 'flex', justifyContent: 'space-between', padding: '5px 0', fontSize: '13px', color: '#444' }}>
+            <span>GST ({taxPercent}%)</span>
             <span>{formatCurrency(taxAmt)}</span>
           </div>
           <div style={{
             display: 'flex', justifyContent: 'space-between', padding: '12px 0', marginTop: '6px',
-            borderTop: '2px solid #1a1a2e', fontSize: '18px', fontWeight: '800', color: '#1a1a2e'
+            borderTop: '2px solid #1a231c', fontSize: '18px', fontWeight: '800', color: '#1a231c'
           }}>
             <span>Total</span>
             <span>{formatCurrency(invoice.finalAmount)}</span>
@@ -251,11 +287,11 @@ const InvoiceTemplate = React.forwardRef(({ invoice, customer, salon, branch, st
 
       {/* ── FOOTER ─────────────────────────────────────────── */}
       <div style={{
-        background: '#f8f9fa', padding: '16px 32px', borderRadius: '0 0 12px 12px',
-        textAlign: 'center', borderTop: '1px solid #eef0f2'
+        background: '#f8f9fa', padding: '16px 32px', borderRadius: '0 0 10px 10px',
+        textAlign: 'center', borderTop: '1px solid #eef0f2', breakInside: 'avoid', pageBreakInside: 'avoid'
       }}>
-        <p style={{ fontSize: '11px', color: '#888', margin: '0 0 4px' }}>Thank you for choosing <strong>{salonName}</strong>! We look forward to your next visit.</p>
-        <p style={{ fontSize: '10px', color: '#bbb' }}>This is a computer-generated invoice. No signature required. • Powered by SalonSync</p>
+        <p style={{ fontSize: '11px', color: '#666', margin: '0 0 4px' }}>Thank you for choosing <strong>{salonName}</strong>! We look forward to your next visit.</p>
+        <p style={{ fontSize: '10px', color: '#888', margin: 0 }}>This is a computer-generated invoice. No signature required. • Powered by SalonSync</p>
       </div>
     </div>
   );
@@ -268,7 +304,7 @@ InvoiceTemplate.displayName = 'InvoiceTemplate';
 // ═══════════════════════════════════════════════════════════════════════════════
 const Billing = ({ apptForCheckout, clearApptCheckout }) => {
   const {
-    tenantFilter, db, createInvoice, updateAppointmentStatus,
+    tenantFilter, db, createInvoice, refundInvoice, updateAppointmentStatus,
     addNotification, addToast, currentSalon, currentBranch, hasPermission, PERMISSIONS
   } = useApp();
 
@@ -285,7 +321,20 @@ const Billing = ({ apptForCheckout, clearApptCheckout }) => {
   const [activePane, setActivePane] = useState('pos');
   const [selectedInvoice, setSelectedInvoice] = useState(null);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [refundingId, setRefundingId] = useState(null);
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const invoiceRef = useRef(null);
+
+  useEffect(() => {
+    if (selectedInvoice) {
+      document.body.classList.add('has-invoice-print');
+    } else {
+      document.body.classList.remove('has-invoice-print');
+    }
+    return () => {
+      document.body.classList.remove('has-invoice-print');
+    };
+  }, [selectedInvoice]);
 
   // History filters
   const [historySearch, setHistorySearch] = useState('');
@@ -425,6 +474,7 @@ const Billing = ({ apptForCheckout, clearApptCheckout }) => {
   // ── CHECKOUT ──
   const handleCheckoutSubmit = async (e) => {
     e.preventDefault();
+    if (isProcessing) return;
     if (checkoutServices.length === 0 && checkoutProducts.length === 0) { addToast('Add at least one service or product.', 'warning'); return; }
     for (const item of checkoutProducts) {
       const p = products.find(prod => String(prod._id) === String(item.productId));
@@ -457,8 +507,8 @@ const Billing = ({ apptForCheckout, clearApptCheckout }) => {
             quantity: Number(p.quantity) || 1
           };
         }),
-        tax: Number(taxPercent),
-        discount: Number(discountAmt),
+        tax: Number(taxPercent) || 0,
+        discount: Number(discountAmt) || 0,
         redeemPoints: actualPointsRedeemed,
         paymentMethod: payMethod,
         staffId: safeStaffId || null
@@ -482,33 +532,76 @@ const Billing = ({ apptForCheckout, clearApptCheckout }) => {
         setSelectedCustId(''); setSelectedStaffId(''); setCheckoutServices([]); setCheckoutProducts([]); setDiscountAmt(0); setRedeemPoints(0);
         setSelectedInvoice(newInvoice);
       }
-    } catch (err) { console.error(err); addToast('Checkout error.', 'error'); }
+    } catch (err) {
+      console.error(err);
+      addToast(err?.message || 'Checkout failed. Please try again.', 'error');
+    }
     finally { setIsProcessing(false); }
   };
 
   // ── PDF DOWNLOAD ──
   const handleDownloadPDF = async () => {
-    if (!invoiceRef.current || !selectedInvoice) return;
+    if (!invoiceRef.current || !selectedInvoice || isDownloadingPdf) return;
+    setIsDownloadingPdf(true);
     try {
-      const html2pdf = (await import('html2pdf.js')).default;
+      const mod = await import('html2pdf.js');
+      const html2pdf = mod?.default || mod;
       const opt = {
         margin: [0.3, 0.3, 0.3, 0.3],
         filename: `Invoice_${selectedInvoice.invoiceNumber}_${new Date().toLocaleDateString('en-CA')}.pdf`,
         image: { type: 'jpeg', quality: 0.98 },
-        html2canvas: { scale: 2, useCORS: true, letterRendering: true },
-        jsPDF: { unit: 'in', format: 'a4', orientation: 'portrait' }
+        html2canvas: { scale: 2, useCORS: true, scrollX: 0, scrollY: 0, backgroundColor: '#ffffff' },
+        jsPDF: { unit: 'in', format: 'a4', orientation: 'portrait' },
+        pagebreak: { mode: ['avoid-all', 'css', 'legacy'] }
       };
       await html2pdf().set(opt).from(invoiceRef.current).save();
       addToast('Invoice PDF downloaded!', 'success');
     } catch (err) {
       console.error('PDF generation error:', err);
-      addToast('PDF download failed. Trying print...', 'warning');
-      window.print();
+      addToast('PDF generation failed. Use Print -> Save as PDF as an alternative.', 'error');
+    } finally {
+      setIsDownloadingPdf(false);
     }
   };
 
   // ── PRINT ──
-  const handlePrint = () => window.print();
+  const handlePrint = () => {
+    if (!selectedInvoice) return;
+    const printRoot = document.querySelector('.invoice-print-portal') || invoiceRef.current;
+    const pendingImages = printRoot
+      ? Array.from(printRoot.querySelectorAll('img')).filter(img => !img.complete)
+      : [];
+
+    if (pendingImages.length === 0) {
+      window.print();
+      return;
+    }
+
+    const waiters = pendingImages.map(img => new Promise((resolve) => {
+      const done = () => resolve();
+      img.addEventListener('load', done, { once: true });
+      img.addEventListener('error', done, { once: true });
+    }));
+    const timeout = new Promise(resolve => setTimeout(resolve, 400));
+    Promise.race([Promise.all(waiters), timeout]).then(() => window.print());
+  };
+
+  // ── REFUND ──
+  const handleRefundInvoice = async (inv) => {
+    if (!inv || !refundInvoice || refundingId) return;
+    if (inv.paymentStatus === 'Refunded') return;
+    const confirmed = window.confirm(`Refund invoice #${inv.invoiceNumber} for ${formatCurrency(inv.finalAmount)} and restore sold product stock?`);
+    if (!confirmed) return;
+    setRefundingId(inv._id);
+    try {
+      const updated = await refundInvoice(inv._id);
+      if (updated && selectedInvoice?._id === inv._id) {
+        setSelectedInvoice(updated);
+      }
+    } finally {
+      setRefundingId(null);
+    }
+  };
 
   // ── WHATSAPP SHARE ──
   const handleWhatsApp = () => {
@@ -516,13 +609,17 @@ const Billing = ({ apptForCheckout, clearApptCheckout }) => {
     const client = getCustomerForInvoice(selectedInvoice);
     let phone = client?.phone?.replace(/\D/g, '') || '';
     if (phone.length === 10) phone = '91' + phone;
-    const srvText = (selectedInvoice.services || []).map(s => `• ${s.name}: ₹${s.price * s.quantity}`).join('\n');
+    const srvText = (selectedInvoice.services || []).map(s => `• ${s.name}: ₹${(Number(s.price) || 0) * (Number(s.quantity) || 1)}`).join('\n');
     const prodText = (selectedInvoice.products || []).length > 0
-      ? '\n\n*Products:*\n' + selectedInvoice.products.map(p => `• ${p.name} (x${p.quantity}): ₹${p.price * p.quantity}`).join('\n')
+      ? '\n\n*Products:*\n' + selectedInvoice.products.map(p => `• ${p.name} (x${p.quantity || 1}): ₹${(Number(p.price) || 0) * (Number(p.quantity) || 1)}`).join('\n')
       : '';
-    const msg = `🧾 *Invoice #${selectedInvoice.invoiceNumber}*\n*${currentSalon?.name || 'SalonSync'}*\n${currentSalon?.gstNumber ? 'GSTIN: ' + currentSalon.gstNumber + '\n' : ''}\nDear ${client?.name || 'Guest'},\n\n*Services:*\n${srvText}${prodText}\n\nSubtotal: ₹${(selectedInvoice.services || []).reduce((s, i) => s + i.price * i.quantity, 0) + (selectedInvoice.products || []).reduce((s, i) => s + i.price * i.quantity, 0)}\nDiscount: -₹${selectedInvoice.discount}\nGST (${selectedInvoice.tax}%): ₹${Math.round(((selectedInvoice.services || []).reduce((s, i) => s + i.price * i.quantity, 0) + (selectedInvoice.products || []).reduce((s, i) => s + i.price * i.quantity, 0)) * selectedInvoice.tax / 100)}\n*Total Paid: ₹${selectedInvoice.finalAmount}*\nPayment: ${selectedInvoice.paymentMethod}\n\nThank you for your visit! 💇‍♀️`;
+    const sub = (selectedInvoice.services || []).reduce((s, i) => s + (Number(i.price) || 0) * (Number(i.quantity) || 1), 0)
+      + (selectedInvoice.products || []).reduce((s, i) => s + (Number(i.price) || 0) * (Number(i.quantity) || 1), 0);
+    const disc = Number(selectedInvoice.discount) || 0;
+    const taxPct = Number(selectedInvoice.tax) || 0;
+    const msg = `🧾 *Invoice #${selectedInvoice.invoiceNumber}*\n*${currentSalon?.name || 'SalonSync'}*\n${currentSalon?.gstNumber ? 'GSTIN: ' + currentSalon.gstNumber + '\n' : ''}\nDear ${client?.name || 'Guest'},\n\n*Services:*\n${srvText}${prodText}\n\nSubtotal: ₹${sub}\nDiscount: -₹${disc}\nGST (${taxPct}%): ₹${Math.round(sub * taxPct / 100)}\n*Total: ₹${selectedInvoice.finalAmount}*\nPayment: ${selectedInvoice.paymentMethod || 'Cash'}\n\nThank you for your visit!`;
     window.open(`https://wa.me/${phone}?text=${encodeURIComponent(msg)}`, '_blank');
-    addToast('WhatsApp invoice shared!', 'success');
+    addToast('WhatsApp invoice share opened.', 'info');
   };
 
   // ── EMAIL ──
@@ -882,11 +979,27 @@ const Billing = ({ apptForCheckout, clearApptCheckout }) => {
                           <span className={`badge ${inv.paymentMethod === 'UPI' ? 'confirmed' : inv.paymentMethod === 'Card' ? 'pending' : 'completed'}`} style={{ fontSize: '0.72rem' }}>
                             {inv.paymentMethod}
                           </span>
+                          {inv.paymentStatus === 'Refunded' && (
+                            <span className="badge cancelled" style={{ fontSize: '0.68rem', marginLeft: '0.35rem' }}>Refunded</span>
+                          )}
                         </td>
                         <td style={{ textAlign: 'center' }}>
-                          <button onClick={() => setSelectedInvoice(inv)} className="outline-btn" style={{ padding: '0.3rem 0.6rem', fontSize: '0.72rem' }}>
-                            <Eye size={13} /> View
-                          </button>
+                          <div style={{ display: 'inline-flex', gap: '0.35rem', alignItems: 'center' }}>
+                            <button onClick={() => setSelectedInvoice(inv)} className="outline-btn" style={{ padding: '0.3rem 0.6rem', fontSize: '0.72rem' }}>
+                              <Eye size={13} /> View
+                            </button>
+                            {refundInvoice && hasPermission?.(PERMISSIONS?.BILLING_REFUND) && inv.paymentStatus !== 'Refunded' && (
+                              <button
+                                onClick={() => handleRefundInvoice(inv)}
+                                disabled={refundingId === inv._id}
+                                className="outline-btn"
+                                style={{ padding: '0.3rem 0.55rem', fontSize: '0.72rem', color: '#e57373', borderColor: 'rgba(229,115,115,0.35)' }}
+                                title="Refund invoice & restore product stock"
+                              >
+                                <RotateCcw size={12} /> {refundingId === inv._id ? 'Refunding...' : 'Refund'}
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     ))
@@ -911,10 +1024,20 @@ const Billing = ({ apptForCheckout, clearApptCheckout }) => {
               </h3>
               <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
                 <button onClick={handlePrint} className="billing-action-btn print-btn"><Printer size={14} /> Print</button>
-                <button onClick={handleDownloadPDF} className="billing-action-btn pdf-btn"><Download size={14} /> PDF</button>
+                <button onClick={handleDownloadPDF} disabled={isDownloadingPdf} className="billing-action-btn pdf-btn"><Download size={14} /> {isDownloadingPdf ? 'Generating...' : 'PDF'}</button>
                 <button onClick={handleWhatsApp} className="billing-action-btn wa-btn"><MessageSquare size={14} /> WhatsApp</button>
                 <button onClick={handleEmail} className="billing-action-btn email-btn"><Mail size={14} /> Email</button>
-                <button onClick={() => setSelectedInvoice(null)} className="billing-action-btn close-btn"><X size={14} /></button>
+                {refundInvoice && hasPermission?.(PERMISSIONS?.BILLING_REFUND) && selectedInvoice.paymentStatus !== 'Refunded' && (
+                  <button
+                    onClick={() => handleRefundInvoice(selectedInvoice)}
+                    disabled={refundingId === selectedInvoice._id}
+                    className="billing-action-btn"
+                    style={{ background: 'rgba(229,115,115,0.14)', color: '#e57373', border: '1px solid rgba(229,115,115,0.35)' }}
+                  >
+                    <RotateCcw size={14} /> {refundingId === selectedInvoice._id ? 'Refunding...' : 'Refund'}
+                  </button>
+                )}
+                <button onClick={() => setSelectedInvoice(null)} className="billing-action-btn close-btn" aria-label="Close preview"><X size={14} /></button>
               </div>
             </div>
 
@@ -931,6 +1054,20 @@ const Billing = ({ apptForCheckout, clearApptCheckout }) => {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Isolated Print Portal (rendered outside .modal-backdrop-overlay for clean multi-page A4 print) */}
+      {selectedInvoice && typeof document !== 'undefined' && createPortal(
+        <div className="invoice-print-portal" aria-hidden="true">
+          <InvoiceTemplate
+            invoice={selectedInvoice}
+            customer={getCustomerForInvoice(selectedInvoice)}
+            salon={currentSalon}
+            branch={currentBranch}
+            staffName={getStaffName(selectedInvoice)}
+          />
+        </div>,
+        document.body
       )}
 
       {/* Processing Overlay */}
