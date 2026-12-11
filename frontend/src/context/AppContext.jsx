@@ -513,7 +513,13 @@ export const AppProvider = ({ children }) => {
           branchId: branchIdToUse
         })
       });
-      const data = await res.json();
+      const rawText = await res.text();
+      let data = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        data = {};
+      }
       if (res.ok && data.success) {
         if (data.data) {
           setDb(prev => {
@@ -531,7 +537,7 @@ export const AppProvider = ({ children }) => {
         addToast(msg, 'error');
         return { success: false, message: msg };
       }
-      const msg = data.message || 'Failed to book appointment.';
+      const msg = data.message || `Failed to book appointment (HTTP ${res.status}).`;
       addToast(msg, 'error');
       return { success: false, message: msg };
     } catch (err) {
@@ -2359,7 +2365,13 @@ export const AppProvider = ({ children }) => {
         },
         body: JSON.stringify(invoiceData)
       });
-      const data = await res.json();
+      const rawText = await res.text();
+      let data = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        data = {};
+      }
       if (res.ok && data.success) {
         if (data.data) {
           setDb(prev => {
@@ -2376,7 +2388,7 @@ export const AppProvider = ({ children }) => {
         addToast('Your session has expired. Please sign in again.', 'error');
         return null;
       }
-      addToast(data.message || 'Failed to create invoice.', 'error');
+      addToast(data.message || `Failed to create invoice (HTTP ${res.status}).`, 'error');
       return null;
     } catch (err) {
       console.error('Error creating invoice on backend:', err);

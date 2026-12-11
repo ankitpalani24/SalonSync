@@ -505,8 +505,23 @@ const Billing = ({ apptForCheckout, clearApptCheckout }) => {
   const handleCheckoutSubmit = async (e) => {
     e.preventDefault();
     if (isProcessing) return;
-    if (checkoutServices.length === 0 && checkoutProducts.length === 0) { addToast('Add at least one service or product.', 'warning'); return; }
-    for (const item of checkoutProducts) {
+
+    let effectiveServices = [...checkoutServices];
+    let effectiveProducts = [...checkoutProducts];
+    if (tempSrvId && !effectiveServices.some(item => String(item.serviceId) === String(tempSrvId))) {
+      const s = services.find(srv => String(srv._id) === String(tempSrvId));
+      if (s) effectiveServices.push({ serviceId: s._id, name: s.name, price: Number(s.price) || 0, category: s.category || 'Service', quantity: 1 });
+    }
+    if (tempProdId && !effectiveProducts.some(item => String(item.productId) === String(tempProdId))) {
+      const p = products.find(prod => String(prod._id) === String(tempProdId));
+      if (p && p.quantity > 0) effectiveProducts.push({ productId: p._id, name: p.name, price: Number(p.sellingPrice) || 0, sku: p.sku || 'N/A', quantity: 1 });
+    }
+
+    if (effectiveServices.length === 0 && effectiveProducts.length === 0) {
+      addToast('Add at least one service or product.', 'warning');
+      return;
+    }
+    for (const item of effectiveProducts) {
       const p = products.find(prod => String(prod._id) === String(item.productId));
       if (p && item.quantity > p.quantity) { addToast(`Insufficient stock for ${p.name}.`, 'error'); return; }
     }
@@ -519,7 +534,7 @@ const Billing = ({ apptForCheckout, clearApptCheckout }) => {
       const newInvoice = await createInvoice({
         customerId: safeCustId || null,
         branchId: targetBranchId,
-        services: checkoutServices.map(s => {
+        services: effectiveServices.map(s => {
           const matched = services.find(srv => String(srv._id) === String(s.serviceId));
           return {
             serviceId: matched ? matched._id : s.serviceId,
@@ -528,7 +543,7 @@ const Billing = ({ apptForCheckout, clearApptCheckout }) => {
             quantity: Number(s.quantity) || 1
           };
         }),
-        products: checkoutProducts.map(p => {
+        products: effectiveProducts.map(p => {
           const matched = products.find(prod => String(prod._id) === String(p.productId));
           return {
             productId: matched ? matched._id : p.productId,
@@ -537,8 +552,8 @@ const Billing = ({ apptForCheckout, clearApptCheckout }) => {
             quantity: Number(p.quantity) || 1
           };
         }),
-        tax: Number(taxPercent) || 0,
-        discount: Number(discountAmt) || 0,
+        tax: Math.max(0, Math.min(100, Number(taxPercent) || 0)),
+        discount: Math.max(0, Number(discountAmt) || 0),
         redeemPoints: actualPointsRedeemed,
         paymentMethod: payMethod,
         staffId: safeStaffId || null
@@ -546,21 +561,23 @@ const Billing = ({ apptForCheckout, clearApptCheckout }) => {
 
       if (newInvoice) {
         addToast(`Invoice ${newInvoice.invoiceNumber || 'INV'} generated!`, 'success');
-
-        // Mark checked-out appointment as Completed
-        if (apptForCheckout?._id && updateAppointmentStatus) {
-          await updateAppointmentStatus(apptForCheckout._id, 'Completed');
-        }
-        if (clearApptCheckout) {
-          clearApptCheckout();
-        }
+        setSelectedInvoice(newInvoice);
 
         if (safeCustId) {
           const client = customers.find(c => String(c._id) === String(safeCustId));
-          if (client) addNotification({ customerId: safeCustId, type: 'Billing', message: `Receipt ${newInvoice.invoiceNumber} generated. Total: ₹${finalAmount}.`, status: 'Sent' });
+          if (client) addNotification({ customerId: safeCustId, type: 'Billing', message: `Receipt ${newInvoice.invoiceNumber} generated. Total: ₹${newInvoice.finalAmount ?? finalAmount}.`, status: 'Sent' });
         }
-        setSelectedCustId(''); setSelectedStaffId(''); setCheckoutServices([]); setCheckoutProducts([]); setDiscountAmt(0); setRedeemPoints(0);
-        setSelectedInvoice(newInvoice);
+
+        const checkedOutApptId = apptForCheckout?._id;
+        setSelectedCustId(''); setSelectedStaffId(''); setCheckoutServices([]); setCheckoutProducts([]); setDiscountAmt(0); setRedeemPoints(0); setTempSrvId(''); setTempProdId('');
+        appliedApptIdRef.current = null;
+        if (clearApptCheckout) {
+          clearApptCheckout();
+        }
+        // Mark checked-out appointment as Completed without blocking invoice modal display
+        if (checkedOutApptId && updateAppointmentStatus) {
+          updateAppointmentStatus(checkedOutApptId, 'Completed').catch(() => {});
+        }
       }
     } catch (err) {
       console.error(err);
@@ -719,7 +736,7 @@ const Billing = ({ apptForCheckout, clearApptCheckout }) => {
           1. POS CHECKOUT TERMINAL
          ═══════════════════════════════════════════════════════════════════════ */}
       {activePane === 'pos' && (
-        <form onSubmit={handleCheckoutSubmit} className="billing-pos-grid">
+        <form noValidate onSubmit={handleCheckoutSubmit} className="billing-pos-grid">
           {/* LEFT: Cart */}
           <div className="glass-card billing-cart-card">
             <h2 style={{ fontSize: '1rem', color: 'var(--gold-primary)', marginBottom: '1.25rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
@@ -882,7 +899,7 @@ const Billing = ({ apptForCheckout, clearApptCheckout }) => {
                   <span style={{ color: 'var(--gold-primary)', fontWeight: 'bold', fontSize: '0.8rem', display: 'block' }}>🎁 Redeem Loyalty Points</span>
                   <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>Available: {pointsAvailable} pts (1 pt = ₹1)</span>
                 </div>
-                <input type="number" min="0" max={pointsAvailable} className="form-control" style={{ width: '80px', padding: '0.2rem 0.4rem', fontSize: '0.85rem', textAlign: 'center' }} value={redeemPoints} onChange={(e) => setRedeemPoints(Math.min(pointsAvailable, Math.max(0, Number(e.target.value))))} />
+                <input type="number" step="1" min="0" max={pointsAvailable} className="form-control" style={{ width: '80px', padding: '0.2rem 0.4rem', fontSize: '0.85rem', textAlign: 'center' }} value={redeemPoints} onChange={(e) => setRedeemPoints(Math.min(pointsAvailable, Math.max(0, Number(e.target.value) || 0)))} />
               </div>
             )}
 
@@ -892,14 +909,14 @@ const Billing = ({ apptForCheckout, clearApptCheckout }) => {
               <div className="billing-sum-row">
                 <span>GST (%)</span>
                 <div className="billing-sum-input-wrap">
-                  <input type="number" className="form-control" style={{ width: '60px', padding: '0.2rem 0.4rem', fontSize: '0.8rem', textAlign: 'center' }} value={taxPercent} onChange={(e) => setTaxPercent(e.target.value)} />
+                  <input type="number" step="any" min="0" max="100" className="form-control" style={{ width: '60px', padding: '0.2rem 0.4rem', fontSize: '0.8rem', textAlign: 'center' }} value={taxPercent} onChange={(e) => setTaxPercent(e.target.value)} />
                 </div>
               </div>
               <div className="billing-sum-row"><span>Tax Amount</span><span>{formatCurrency(calculatedTax)}</span></div>
               <div className="billing-sum-row">
                 <span>Discount (₹)</span>
                 <div className="billing-sum-input-wrap">
-                  <input type="number" className="form-control" style={{ width: '85px', padding: '0.2rem 0.4rem', fontSize: '0.8rem', textAlign: 'center' }} value={discountAmt} onChange={(e) => setDiscountAmt(e.target.value)} />
+                  <input type="number" step="any" min="0" className="form-control" style={{ width: '85px', padding: '0.2rem 0.4rem', fontSize: '0.8rem', textAlign: 'center' }} value={discountAmt} onChange={(e) => setDiscountAmt(e.target.value)} />
                 </div>
               </div>
               {actualPointsRedeemed > 0 && (
