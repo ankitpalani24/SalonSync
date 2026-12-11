@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import * as mockData from '../data/mockData';
 import { API_URL } from '../config/api';
 import { hasPlanFeature, PLAN_LIMITS } from '../config/subscriptions';
@@ -7,6 +7,9 @@ const AppContext = createContext();
 
 export const AppProvider = ({ children }) => {
   const skipNextAutoSyncRef = useRef(false);
+  const syncInFlightRef = useRef(null);
+  const handleSessionExpiredRef = useRef(null);
+  const [workspaceReady, setWorkspaceReady] = useState(() => !Boolean(localStorage.getItem('token') && localStorage.getItem('user')));
   const safeParse = (str, fallback = null) => {
     if (!str || str === 'undefined') return fallback;
     try {
@@ -152,6 +155,7 @@ export const AppProvider = ({ children }) => {
 
   // Clear local auth & cached data when backend rejects an expired/invalid JWT (HTTP 401)
   const handleSessionExpired = (message = 'Your session has expired. Please sign in again.') => {
+    setWorkspaceReady(false);
     setCurrentUser(null);
     setCurrentSalon(null);
     setCurrentBranch(null);
@@ -178,131 +182,154 @@ export const AppProvider = ({ children }) => {
     });
     addToast(message, 'error');
   };
+  handleSessionExpiredRef.current = handleSessionExpired;
 
-  // Sync all collection data from backend DB
+  // Sync all collection data from backend DB (deduplicated while in-flight)
   const syncBackendData = async (token = localStorage.getItem('token'), user = currentUser) => {
     if (!token) return;
-    try {
-      const headers = { 'Authorization': `Bearer ${token}` };
-      const userRole = user?.role || currentUser?.role;
-      
-      // Fetch active salon safely
-      try {
-        const salonRes = await fetch(`${API_URL}/salons/mine`, { headers });
-        if (salonRes.status === 401) {
-          handleSessionExpired();
-          return;
-        }
-        const salonData = await salonRes.json();
-        if (salonData.success && salonData.data) {
-          setCurrentSalon(salonData.data);
-          localStorage.setItem('salon', JSON.stringify(salonData.data));
-        }
-      } catch (e) {
-        console.warn('Could not fetch salon details:', e.message);
-      }
-
-      // Fetch branches safely
-      let activeBranches = [];
-      try {
-        const branchRes = await fetch(`${API_URL}/branches`, { headers });
-        if (branchRes.status === 401) {
-          handleSessionExpired();
-          return;
-        }
-        const branchData = await branchRes.json();
-        if (branchData.success && Array.isArray(branchData.data)) {
-          activeBranches = branchData.data;
-          const local = localStorage.getItem('branch');
-          let validLocalBranch = null;
-
-          if (local) {
-            try {
-              const parsed = safeParse(local);
-              const userSalonId = user ? (typeof user.salonId === 'object' ? user.salonId?._id : user.salonId) : null;
-              const branchSalonId = parsed ? (typeof parsed.salonId === 'object' ? parsed.salonId?._id : parsed.salonId) : null;
-              
-              if (userSalonId && String(branchSalonId) === String(userSalonId) && activeBranches.some(b => String(b._id) === String(parsed._id))) {
-                validLocalBranch = parsed;
-              }
-            } catch (e) {
-              console.error('Error parsing branch from localStorage:', e);
-            }
-          }
-
-          if (validLocalBranch) {
-            setCurrentBranch(validLocalBranch);
-          } else {
-            localStorage.removeItem('branch');
-            const targetBranchId = user ? (typeof user.branchId === 'object' ? user.branchId?._id : user.branchId) : null;
-            const userB = targetBranchId ? activeBranches.find(b => String(b._id) === String(targetBranchId)) : null;
-
-            if (userB) {
-              setCurrentBranch(userB);
-              localStorage.setItem('branch', JSON.stringify(userB));
-            } else if (activeBranches.length > 0) {
-              setCurrentBranch(activeBranches[0]);
-              localStorage.setItem('branch', JSON.stringify(activeBranches[0]));
-            } else {
-              setCurrentBranch(null);
-            }
-          }
-        }
-      } catch (e) {
-        console.warn('Could not fetch branches:', e.message);
-      }
-
-      // Only request endpoints permitted for this user's role to avoid avoidable 403 errors
-      const endpointKeys = [
-        ['customers', 'sf_customers', PERMISSIONS.CUSTOMERS_VIEW],
-        ['appointments', 'sf_appointments', PERMISSIONS.APPOINTMENTS_VIEW],
-        ['services', 'sf_services', PERMISSIONS.INVENTORY_VIEW],
-        ['packages', 'sf_packages', PERMISSIONS.INVENTORY_VIEW],
-        ['expenses', 'sf_expenses', PERMISSIONS.REPORTS_VIEW],
-        ['invoices', 'sf_invoices', PERMISSIONS.BILLING_VIEW],
-        ['products', 'sf_products', PERMISSIONS.INVENTORY_VIEW],
-        ['suppliers', 'sf_suppliers', PERMISSIONS.INVENTORY_VIEW],
-        ['staff', 'sf_staff', PERMISSIONS.STAFF_VIEW],
-        ['attendance', 'sf_attendance', PERMISSIONS.STAFF_VIEW],
-        ['commissions', 'sf_commissions', PERMISSIONS.STAFF_VIEW],
-        ['salons', 'sf_salons', null],
-        ['inventory-consumptions', 'sf_inventory_consumptions', PERMISSIONS.INVENTORY_VIEW]
-      ].filter(([, , reqPerm]) => roleCanAccess(userRole, reqPerm));
-
-      const results = await Promise.allSettled(
-        endpointKeys.map(async ([ep]) => {
-          const res = await fetch(`${API_URL}/${ep}`, { headers });
-          const body = await res.json().catch(() => ({}));
-          return { status: res.status, body };
-        })
-      );
-
-      if (results.some(r => r.status === 'fulfilled' && r.value?.status === 401)) {
-        handleSessionExpired();
-        return;
-      }
-
-      const updates = {};
-      results.forEach((res, index) => {
-        const [epKey, storageKey] = endpointKeys[index];
-        if (res.status === 'fulfilled' && res.value?.body?.success && Array.isArray(res.value.body.data)) {
-          updates[epKey] = res.value.body.data;
-          localStorage.setItem(storageKey, JSON.stringify(res.value.body.data));
-        }
-      });
-
-      if (activeBranches.length > 0) {
-        updates['branches'] = activeBranches;
-        localStorage.setItem('sf_branches', JSON.stringify(activeBranches));
-      }
-
-      setDb(prev => ({
-        ...prev,
-        ...updates
-      }));
-    } catch (err) {
-      console.error('Failed to sync backend data:', err);
+    if (syncInFlightRef.current && syncInFlightRef.current.token === token) {
+      return syncInFlightRef.current.promise;
     }
+
+    let sessionCleared = false;
+    const promise = (async () => {
+      try {
+        const headers = { 'Authorization': `Bearer ${token}` };
+        const userRole = user?.role || currentUser?.role;
+        
+        // Fetch active salon safely
+        try {
+          const salonRes = await fetch(`${API_URL}/salons/mine`, { headers });
+          if (salonRes.status === 401) {
+            sessionCleared = true;
+            handleSessionExpired();
+            return;
+          }
+          const salonData = await salonRes.json();
+          if (salonData.success && salonData.data) {
+            localStorage.setItem('salon', JSON.stringify(salonData.data));
+            setCurrentSalon(prev => (prev && String(prev._id) === String(salonData.data._id) ? prev : salonData.data));
+          }
+        } catch (e) {
+          console.warn('Could not fetch salon details:', e.message);
+        }
+
+        // Fetch branches safely
+        let activeBranches = [];
+        try {
+          const branchRes = await fetch(`${API_URL}/branches`, { headers });
+          if (branchRes.status === 401) {
+            sessionCleared = true;
+            handleSessionExpired();
+            return;
+          }
+          const branchData = await branchRes.json();
+          if (branchData.success && Array.isArray(branchData.data)) {
+            activeBranches = branchData.data;
+            const local = localStorage.getItem('branch');
+            let validLocalBranch = null;
+
+            if (local) {
+              try {
+                const parsed = safeParse(local);
+                const userSalonId = user ? (typeof user.salonId === 'object' ? user.salonId?._id : user.salonId) : null;
+                const branchSalonId = parsed ? (typeof parsed.salonId === 'object' ? parsed.salonId?._id : parsed.salonId) : null;
+                
+                if (userSalonId && String(branchSalonId) === String(userSalonId) && activeBranches.some(b => String(b._id) === String(parsed._id))) {
+                  validLocalBranch = parsed;
+                }
+              } catch (e) {
+                console.error('Error parsing branch from localStorage:', e);
+              }
+            }
+
+            let resolvedBranch = null;
+            if (validLocalBranch) {
+              resolvedBranch = validLocalBranch;
+            } else {
+              localStorage.removeItem('branch');
+              const targetBranchId = user ? (typeof user.branchId === 'object' ? user.branchId?._id : user.branchId) : null;
+              const userB = targetBranchId ? activeBranches.find(b => String(b._id) === String(targetBranchId)) : null;
+
+              if (userB) {
+                resolvedBranch = userB;
+                localStorage.setItem('branch', JSON.stringify(userB));
+              } else if (activeBranches.length > 0) {
+                resolvedBranch = activeBranches[0];
+                localStorage.setItem('branch', JSON.stringify(activeBranches[0]));
+              }
+            }
+            setCurrentBranch(prev => {
+              if (!resolvedBranch && !prev) return prev;
+              if (resolvedBranch && prev && String(resolvedBranch._id) === String(prev._id)) return prev;
+              return resolvedBranch;
+            });
+          }
+        } catch (e) {
+          console.warn('Could not fetch branches:', e.message);
+        }
+
+        // Only request endpoints permitted for this user's role to avoid avoidable 403 errors
+        const endpointKeys = [
+          ['customers', 'sf_customers', PERMISSIONS.CUSTOMERS_VIEW],
+          ['appointments', 'sf_appointments', PERMISSIONS.APPOINTMENTS_VIEW],
+          ['services', 'sf_services', PERMISSIONS.INVENTORY_VIEW],
+          ['packages', 'sf_packages', PERMISSIONS.INVENTORY_VIEW],
+          ['expenses', 'sf_expenses', PERMISSIONS.REPORTS_VIEW],
+          ['invoices', 'sf_invoices', PERMISSIONS.BILLING_VIEW],
+          ['products', 'sf_products', PERMISSIONS.INVENTORY_VIEW],
+          ['suppliers', 'sf_suppliers', PERMISSIONS.INVENTORY_VIEW],
+          ['staff', 'sf_staff', PERMISSIONS.STAFF_VIEW],
+          ['attendance', 'sf_attendance', PERMISSIONS.STAFF_VIEW],
+          ['commissions', 'sf_commissions', PERMISSIONS.STAFF_VIEW],
+          ['salons', 'sf_salons', null],
+          ['inventory-consumptions', 'sf_inventory_consumptions', PERMISSIONS.INVENTORY_VIEW]
+        ].filter(([, , reqPerm]) => roleCanAccess(userRole, reqPerm));
+
+        const results = await Promise.allSettled(
+          endpointKeys.map(async ([ep]) => {
+            const res = await fetch(`${API_URL}/${ep}`, { headers });
+            const body = await res.json().catch(() => ({}));
+            return { status: res.status, body };
+          })
+        );
+
+        if (results.some(r => r.status === 'fulfilled' && r.value?.status === 401)) {
+          sessionCleared = true;
+          handleSessionExpired();
+          return;
+        }
+
+        const updates = {};
+        results.forEach((res, index) => {
+          const [epKey, storageKey] = endpointKeys[index];
+          if (res.status === 'fulfilled' && res.value?.body?.success && Array.isArray(res.value.body.data)) {
+            updates[epKey] = res.value.body.data;
+            localStorage.setItem(storageKey, JSON.stringify(res.value.body.data));
+          }
+        });
+
+        if (activeBranches.length > 0) {
+          updates['branches'] = activeBranches;
+          localStorage.setItem('sf_branches', JSON.stringify(activeBranches));
+        }
+
+        setDb(prev => ({
+          ...prev,
+          ...updates
+        }));
+      } catch (err) {
+        console.error('Failed to sync backend data:', err);
+      } finally {
+        syncInFlightRef.current = null;
+        if (!sessionCleared && localStorage.getItem('token')) {
+          setWorkspaceReady(true);
+        }
+      }
+    })();
+
+    syncInFlightRef.current = { token, promise };
+    return promise;
   };
 
   // Sync on startup / mount (deduplicated when login/signup already triggered sync)
@@ -315,6 +342,7 @@ export const AppProvider = ({ children }) => {
       }
       syncBackendData(token, currentUser);
     } else {
+      setWorkspaceReady(false);
       syncPublicData();
     }
   }, [currentUser]);
@@ -338,6 +366,7 @@ export const AppProvider = ({ children }) => {
       });
       const data = await res.json();
       if (res.ok && data.success) {
+        setWorkspaceReady(false);
         localStorage.setItem('token', data.token);
         localStorage.setItem('user', JSON.stringify(data.user));
         skipNextAutoSyncRef.current = true;
@@ -361,6 +390,7 @@ export const AppProvider = ({ children }) => {
       });
       const data = await res.json();
       if (res.ok && data.success) {
+        setWorkspaceReady(false);
         localStorage.setItem('token', data.token);
         localStorage.setItem('user', JSON.stringify(data.user));
         skipNextAutoSyncRef.current = true;
@@ -387,6 +417,7 @@ export const AppProvider = ({ children }) => {
       }).catch(() => {});
     }
 
+    setWorkspaceReady(false);
     setCurrentUser(null);
     setCurrentSalon(null);
     setCurrentBranch(null);
@@ -803,7 +834,7 @@ export const AppProvider = ({ children }) => {
     return null;
   };
 
-  const fetchDashboardStats = async (branchId = null) => {
+  const fetchDashboardStats = useCallback(async (branchId = null) => {
     try {
       const token = localStorage.getItem('token');
       if (!token) {
@@ -815,7 +846,9 @@ export const AppProvider = ({ children }) => {
       });
       const data = await res.json().catch(() => ({}));
       if (res.status === 401) {
-        handleSessionExpired(data.message || 'Your session has expired. Please sign in again.');
+        if (handleSessionExpiredRef.current) {
+          handleSessionExpiredRef.current(data.message || 'Your session has expired. Please sign in again.');
+        }
         return { __error: true, status: 401, message: data.message || 'Session expired. Please sign in again.' };
       }
       if (!res.ok || !data.success) {
@@ -834,7 +867,7 @@ export const AppProvider = ({ children }) => {
         message: 'Unable to reach dashboard API server. Verify the backend is running and retry.'
       };
     }
-  };
+  }, []);
 
   const fetchFranchiseOverview = async (period = 'month', startDate = null, endDate = null) => {
     try {
@@ -2792,6 +2825,7 @@ export const AppProvider = ({ children }) => {
       currentUser, setCurrentUser,
       currentSalon, setCurrentSalon,
       currentBranch, setCurrentBranch,
+      workspaceReady,
       db, setDb,
       login, signup, logout, changePassword,
       tenantFilter,

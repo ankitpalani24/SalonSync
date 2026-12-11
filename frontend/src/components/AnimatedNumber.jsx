@@ -18,17 +18,34 @@ export const useCountUp = (targetValue, { duration = 800, triggerKey = null } = 
   const numValue = typeof targetValue === 'number' && !isNaN(targetValue) ? targetValue : 0;
   const [displayValue, setDisplayValue] = useState(0);
   const animFrameRef = useRef(null);
+  const currentValueRef = useRef(0);
+  const prevTriggerKeyRef = useRef(triggerKey);
 
   useEffect(() => {
-    // If target value is 0, render immediately without running RAF loop
-    if (numValue === 0) {
-      setDisplayValue(0);
+    const needsValueUpdate = currentValueRef.current !== numValue;
+    const keyChanged = prevTriggerKeyRef.current !== triggerKey;
+
+    // Already settled at exact target value and branch key unchanged — do not restart
+    if (!needsValueUpdate && !keyChanged) {
+      return;
+    }
+
+    if (animFrameRef.current) {
+      cancelAnimationFrame(animFrameRef.current);
+      animFrameRef.current = null;
+    }
+
+    prevTriggerKeyRef.current = triggerKey;
+    const startVal = currentValueRef.current;
+    const diff = numValue - startVal;
+
+    if (diff === 0) {
+      currentValueRef.current = numValue;
+      setDisplayValue(numValue);
       return;
     }
 
     let startTime = null;
-    const startVal = 0;
-    const diff = numValue - startVal;
 
     const animate = (timestamp) => {
       if (!startTime) startTime = timestamp;
@@ -37,11 +54,14 @@ export const useCountUp = (targetValue, { duration = 800, triggerKey = null } = 
       const current = startVal + diff * easedProgress;
 
       if (progress < 1) {
+        currentValueRef.current = current;
         setDisplayValue(current);
         animFrameRef.current = requestAnimationFrame(animate);
       } else {
         // Guarantee exact match with authoritative target value
+        currentValueRef.current = numValue;
         setDisplayValue(numValue);
+        animFrameRef.current = null;
       }
     };
 
@@ -50,6 +70,7 @@ export const useCountUp = (targetValue, { duration = 800, triggerKey = null } = 
     return () => {
       if (animFrameRef.current) {
         cancelAnimationFrame(animFrameRef.current);
+        animFrameRef.current = null;
       }
     };
   }, [numValue, triggerKey, duration]);

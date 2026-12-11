@@ -100,7 +100,7 @@ const Dashboard = ({ setActivePage }) => {
   const {
     currentUser, currentBranch, tenantFilter, db,
     updateAppointmentStatus, addAppointment, addNotification, addToast,
-    fetchDashboardStats, hasPermission, PERMISSIONS
+    fetchDashboardStats, hasPermission, PERMISSIONS, workspaceReady = true
   } = useApp();
 
   // Exploration / Client States
@@ -114,8 +114,9 @@ const Dashboard = ({ setActivePage }) => {
   const [backendStats, setBackendStats] = useState(null);
   const [loadingStats, setLoadingStats] = useState(false);
   const [statsError, setStatsError] = useState(null);
-  const [statsFetchTimestamp, setStatsFetchTimestamp] = useState(Date.now());
   const lastBranchIdRef = useRef(currentBranch?._id || null);
+  const requestSeqRef = useRef(0);
+  const inFlightStatsRef = useRef({ key: null, promise: null });
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -137,7 +138,7 @@ const Dashboard = ({ setActivePage }) => {
   const [bookingLoading, setBookingLoading] = useState(false);
   const [bookingSuccess, setBookingSuccess] = useState('');
 
-  const loadStats = useCallback(async (isRetry = false) => {
+  const loadStats = useCallback(async (isManual = false) => {
     if (!canViewDashboardStats || !fetchDashboardStats) {
       if (mountedRef.current) {
         setLoadingStats(false);
@@ -146,39 +147,69 @@ const Dashboard = ({ setActivePage }) => {
       return;
     }
 
+    // Wait for workspace initialization (auth + active branch resolution) before firing initial stats request
+    if (!workspaceReady) {
+      if (mountedRef.current) {
+        setLoadingStats(true);
+      }
+      return;
+    }
+
     const nextBranchId = currentBranch?._id || null;
+    const branchKey = nextBranchId ? String(nextBranchId) : 'all';
+
+    // Deduplicate identical requests already in-flight (different branch requests still proceed cleanly)
+    if (!isManual && inFlightStatsRef.current.key === branchKey && inFlightStatsRef.current.promise) {
+      return inFlightStatsRef.current.promise;
+    }
+
     if (lastBranchIdRef.current !== nextBranchId) {
       lastBranchIdRef.current = nextBranchId;
       if (mountedRef.current) {
         setBackendStats(null);
         setStatsError(null);
       }
-    } else if (isRetry && mountedRef.current) {
+    } else if (isManual && mountedRef.current) {
       setStatsError(null);
     }
 
+    const reqId = ++requestSeqRef.current;
     if (mountedRef.current) setLoadingStats(true);
-    const res = await fetchDashboardStats(nextBranchId);
-    if (!mountedRef.current) return;
 
-    if (res && res.__error) {
-      setStatsError(res.message || 'Failed to load dashboard statistics.');
-      setBackendStats(null);
-    } else if (res) {
-      setBackendStats(res);
-      setStatsError(null);
-      setStatsFetchTimestamp(Date.now());
-    } else {
-      setBackendStats(null);
-      setStatsError(null);
-    }
-    setLoadingStats(false);
-  }, [canViewDashboardStats, currentBranch?._id, fetchDashboardStats]);
+    const reqPromise = (async () => {
+      try {
+        const res = await fetchDashboardStats(nextBranchId);
+        // Ignore stale responses if a newer branch switch or manual refresh was dispatched
+        if (!mountedRef.current || reqId !== requestSeqRef.current) return;
 
-  // Fetch live stats on mount, refresh, branch switch, or collection updates
+        if (res && res.__error) {
+          setStatsError(res.message || 'Failed to load dashboard statistics.');
+          setBackendStats(null);
+        } else if (res) {
+          setBackendStats(res);
+          setStatsError(null);
+        } else {
+          setBackendStats(null);
+          setStatsError(null);
+        }
+      } finally {
+        if (inFlightStatsRef.current.key === branchKey && reqId === requestSeqRef.current) {
+          inFlightStatsRef.current = { key: null, promise: null };
+        }
+        if (mountedRef.current && reqId === requestSeqRef.current) {
+          setLoadingStats(false);
+        }
+      }
+    })();
+
+    inFlightStatsRef.current = { key: branchKey, promise: reqPromise };
+    return reqPromise;
+  }, [workspaceReady, canViewDashboardStats, currentBranch?._id, fetchDashboardStats]);
+
+  // Fetch live stats ONLY after workspace init or when active branch changes
   useEffect(() => {
-    loadStats();
-  }, [loadStats, db.invoices, db.expenses, db.appointments, db.customers, db.products, db.staff]);
+    loadStats(false);
+  }, [loadStats]);
 
   // Filter entities by tenant (salonId) and active branch
   const salonInvoices = tenantFilter(db.invoices || []);
@@ -1390,14 +1421,14 @@ const Dashboard = ({ setActivePage }) => {
           message={statsError}
           onRetry={() => loadStats(true)}
         />
-      ) : (loadingStats && !backendStats && branchInvoices.length === 0 && salonCustomers.length === 0) ? (
+      ) : ((!workspaceReady || loadingStats) && !backendStats && branchInvoices.length === 0 && salonCustomers.length === 0) ? (
         <SkeletonCard count={4} />
       ) : (
       <div className="dash-kpi-grid">
         <KpiCard
           variant="featured"
           title="Today's Revenue"
-          value={<AnimatedNumber value={todayRevenue} type="currency" triggerKey={`${currentBranch?._id || 'all'}-${statsFetchTimestamp}`} />}
+          value={<AnimatedNumber value={todayRevenue} type="currency" triggerKey={currentBranch?._id || 'all'} />}
           icon={TrendingUp}
           iconColor="var(--gold-accent)"
           comparison={
@@ -1422,7 +1453,7 @@ const Dashboard = ({ setActivePage }) => {
         <KpiCard
           variant="featured"
           title="Today's Profit"
-          value={<AnimatedNumber value={todayProfit} type="currency" triggerKey={`${currentBranch?._id || 'all'}-${statsFetchTimestamp}`} />}
+          value={<AnimatedNumber value={todayProfit} type="currency" triggerKey={currentBranch?._id || 'all'} />}
           valueColor={todayProfit > 0 ? 'var(--accent-green)' : (todayProfit < 0 ? 'var(--accent-red)' : undefined)}
           icon={DollarSign}
           iconColor={todayProfit < 0 ? 'var(--accent-red)' : (todayProfit > 0 ? 'var(--accent-green)' : 'var(--olive-light)')}
@@ -1444,7 +1475,7 @@ const Dashboard = ({ setActivePage }) => {
         />
         <KpiCard
           title="Today's Expenses"
-          value={<AnimatedNumber value={todayExpenses} type="currency" triggerKey={`${currentBranch?._id || 'all'}-${statsFetchTimestamp}`} />}
+          value={<AnimatedNumber value={todayExpenses} type="currency" triggerKey={currentBranch?._id || 'all'} />}
           icon={Receipt}
           iconColor={hasExpenseDeficit ? 'var(--accent-red)' : 'var(--text-muted)'}
           semanticState={hasExpenseDeficit ? 'danger' : 'default'}
@@ -1458,7 +1489,7 @@ const Dashboard = ({ setActivePage }) => {
         />
         <KpiCard
           title="Today's Appointments"
-          value={<AnimatedNumber value={todayAppointmentCount} type="number" triggerKey={`${currentBranch?._id || 'all'}-${statsFetchTimestamp}`} />}
+          value={<AnimatedNumber value={todayAppointmentCount} type="number" triggerKey={currentBranch?._id || 'all'} />}
           icon={Calendar}
           iconColor="var(--olive-light)"
           subtitle={
@@ -1470,7 +1501,7 @@ const Dashboard = ({ setActivePage }) => {
         />
         <KpiCard
           title="Total Customers"
-          value={<AnimatedNumber value={totalCustomers} type="number" triggerKey={`${currentBranch?._id || 'all'}-${statsFetchTimestamp}`} />}
+          value={<AnimatedNumber value={totalCustomers} type="number" triggerKey={currentBranch?._id || 'all'} />}
           icon={Users}
           iconColor="var(--text-muted)"
           subtitle={
@@ -1482,7 +1513,7 @@ const Dashboard = ({ setActivePage }) => {
         />
         <KpiCard
           title="New Customers"
-          value={<AnimatedNumber value={newCustomersThisMonth} type="number" triggerKey={`${currentBranch?._id || 'all'}-${statsFetchTimestamp}`} />}
+          value={<AnimatedNumber value={newCustomersThisMonth} type="number" triggerKey={currentBranch?._id || 'all'} />}
           icon={UserPlus}
           iconColor="var(--olive-light)"
           comparison={
@@ -1498,7 +1529,7 @@ const Dashboard = ({ setActivePage }) => {
         />
         <KpiCard
           title="Active Staff"
-          value={<AnimatedNumber value={activeStaffCount} type="number" triggerKey={`${currentBranch?._id || 'all'}-${statsFetchTimestamp}`} />}
+          value={<AnimatedNumber value={activeStaffCount} type="number" triggerKey={currentBranch?._id || 'all'} />}
           icon={UserCheck}
           iconColor="var(--olive-light)"
           subtitle={
@@ -1510,7 +1541,7 @@ const Dashboard = ({ setActivePage }) => {
         />
         <KpiCard
           title="Inventory Alerts"
-          value={<AnimatedNumber value={lowStockAlertCount} type="number" triggerKey={`${currentBranch?._id || 'all'}-${statsFetchTimestamp}`} />}
+          value={<AnimatedNumber value={lowStockAlertCount} type="number" triggerKey={currentBranch?._id || 'all'} />}
           valueColor={
             outOfStockAlertsCount > 0
               ? 'var(--accent-red)'

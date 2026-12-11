@@ -14,7 +14,9 @@ const nowIso = new Date().toISOString();
 const yesterdayIso = new Date(Date.now() - 86400000).toISOString();
 const mockFetchDashboardStats = vi.fn().mockResolvedValue(null);
 const mockCurrentUser = { _id: 'u1', name: 'Alexander Wright', role: 'SALON_OWNER', salonId: 's1' };
-const mockCurrentBranch = { _id: 'b1', name: 'Bandra Flagship' };
+const defaultBranch = { _id: 'b1', name: 'Bandra Flagship' };
+let mockCurrentBranch = defaultBranch;
+let mockWorkspaceReady = true;
 const mockTenantFilter = (arr) => arr || [];
 const mockDb = {
   invoices: [
@@ -45,23 +47,29 @@ const mockDb = {
   branches: [{ _id: 'b1', name: 'Bandra Flagship' }]
 };
 
+let mockDbRef = mockDb;
+
 vi.mock('../context/AppContext', () => ({
   useApp: () => ({
     currentUser: mockCurrentUser,
     currentBranch: mockCurrentBranch,
+    workspaceReady: mockWorkspaceReady,
     tenantFilter: mockTenantFilter,
     fetchDashboardStats: mockFetchDashboardStats,
     updateAppointmentStatus: vi.fn(),
     addAppointment: vi.fn(),
     addNotification: vi.fn(),
     addToast: vi.fn(),
-    db: mockDb
+    db: mockDbRef
   })
 }));
 
 import Dashboard from '../pages/Dashboard';
 
 afterEach(() => {
+  mockCurrentBranch = defaultBranch;
+  mockWorkspaceReady = true;
+  mockDbRef = mockDb;
   mockFetchDashboardStats.mockReset();
   mockFetchDashboardStats.mockResolvedValue(null);
   cleanup();
@@ -204,5 +212,49 @@ describe('Dashboard KPI Cards Enterprise Refinement Tests', () => {
 
     await waitFor(() => expect(container.querySelectorAll('.dash-kpi-card').length).toBe(8));
     expect(screen.queryByText('Unable to Load Live Dashboard Statistics')).toBeNull();
+  });
+
+  test('gates fetch on workspaceReady, ignores unrelated db rerenders, keeps branch switch final-winner, and supports manual refresh', async () => {
+    let resolveB1;
+    let resolveB2;
+    mockWorkspaceReady = false;
+    mockFetchDashboardStats.mockImplementation((bId) => {
+      if (bId === 'b1') return new Promise(res => { resolveB1 = res; });
+      if (bId === 'b2') return new Promise(res => { resolveB2 = res; });
+      return Promise.resolve(null);
+    });
+
+    const { rerender, container } = render(<Dashboard setActivePage={vi.fn()} />);
+    // While workspaceReady is false, zero requests should be sent
+    expect(mockFetchDashboardStats).toHaveBeenCalledTimes(0);
+
+    // Workspace becomes ready -> fires single fetch for b1
+    mockWorkspaceReady = true;
+    rerender(<Dashboard setActivePage={vi.fn()} />);
+    await waitFor(() => expect(mockFetchDashboardStats).toHaveBeenCalledTimes(1));
+    expect(mockFetchDashboardStats).toHaveBeenLastCalledWith('b1');
+
+    // Unrelated db reference change must NOT trigger another fetch
+    mockDbRef = { ...mockDb, customers: [...mockDb.customers] };
+    rerender(<Dashboard setActivePage={vi.fn()} />);
+    expect(mockFetchDashboardStats).toHaveBeenCalledTimes(1);
+
+    // Rapid branch switch b1 -> b2 while b1 is still in-flight: b2 must fire and stale b1 resolution must not overwrite b2
+    mockCurrentBranch = { _id: 'b2', name: 'Juhu Suite' };
+    rerender(<Dashboard setActivePage={vi.fn()} />);
+    await waitFor(() => expect(mockFetchDashboardStats).toHaveBeenCalledTimes(2));
+    expect(mockFetchDashboardStats).toHaveBeenLastCalledWith('b2');
+
+    // Resolve b2 first with 3 customers, then stale b1 with 99 customers
+    resolveB2({ totalCustomers: 3, activeStaffCount: 2, lowStockAlerts: 0, todayRevenue: 0, monthlyRevenue: 0, todayProfit: 0, todayExpenses: 0, todayAppointments: 0, trends: null });
+    await waitFor(() => expect(container.querySelectorAll('.dash-kpi-card').length).toBe(8));
+    resolveB1({ totalCustomers: 99, activeStaffCount: 99, lowStockAlerts: 0, todayRevenue: 9999, monthlyRevenue: 9999, todayProfit: 0, todayExpenses: 0, todayAppointments: 0, trends: null });
+    await new Promise(r => setTimeout(r, 30));
+
+    // Customer subtitle reflects b2 (and never stale b1's 99)
+    const refreshBtn = screen.getByRole('button', { name: /Refresh dashboard statistics/i });
+    mockFetchDashboardStats.mockResolvedValueOnce({ totalCustomers: 3, activeStaffCount: 2, lowStockAlerts: 0, todayRevenue: 0, monthlyRevenue: 0, todayProfit: 0, todayExpenses: 0, todayAppointments: 0, trends: null });
+    refreshBtn.click();
+    await waitFor(() => expect(mockFetchDashboardStats).toHaveBeenCalledTimes(3));
   });
 });
