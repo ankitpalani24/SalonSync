@@ -786,6 +786,25 @@ const APPOINTMENT_FIELDS = ['customerId', 'customerName', 'customerPhone', 'staf
 
 router.get('/appointments', requirePermission('appointments.view'), safeHandler(async (req, res) => {
   let filter = { ...req.tenantFilter };
+  const isBranchScopedRole = ['STAFF', 'SALON_MANAGER'].includes(req.user.role);
+  const requestedBranchId = req.query.branchId;
+  if (isBranchScopedRole && requestedBranchId && req.user.branchId && String(requestedBranchId) !== String(req.user.branchId)) {
+    return res.status(403).json({
+      success: false,
+      message: 'Unauthorized: You only have access to your assigned branch'
+    });
+  }
+  const effectiveBranchId = isBranchScopedRole ? (req.user.branchId || null) : (requestedBranchId || null);
+  if (effectiveBranchId) {
+    if (!mongoose.Types.ObjectId.isValid(effectiveBranchId)) {
+      return res.status(400).json({ success: false, message: 'Invalid branchId format' });
+    }
+    filter.$or = [
+      { branchId: effectiveBranchId },
+      { branchId: { $exists: false } },
+      { branchId: null }
+    ];
+  }
   if (req.user.role === 'CLIENT') {
     const myCustomers = await models.Customer.find({
       $or: [{ email: req.user.email }, { phone: req.user.phone }]
@@ -803,16 +822,35 @@ router.get('/appointments', requirePermission('appointments.view'), safeHandler(
   if (req.query.staffId && mongoose.Types.ObjectId.isValid(req.query.staffId)) {
     filter.staffId = req.query.staffId;
   }
+  const targetDateFilterStr = req.query.date ? getDateString(req.query.date) : null;
   if (req.query.date) {
-    const startOfDay = new Date(req.query.date);
-    startOfDay.setHours(0, 0, 0, 0);
-    const endOfDay = new Date(req.query.date);
-    endOfDay.setHours(23, 59, 59, 999);
-    filter.date = { $gte: startOfDay, $lte: endOfDay };
+    if (!targetDateFilterStr) {
+      return res.status(400).json({ success: false, message: 'Invalid date filter format.' });
+    }
+    const utcDayStart = new Date(`${targetDateFilterStr}T00:00:00.000Z`);
+    const utcDayEnd = new Date(`${targetDateFilterStr}T23:59:59.999Z`);
+    filter.date = {
+      $gte: new Date(utcDayStart.getTime() - 24 * 60 * 60 * 1000),
+      $lte: new Date(utcDayEnd.getTime() + 24 * 60 * 60 * 1000)
+    };
   }
 
   if (req.query.page !== undefined || req.query.limit !== undefined) {
     const { page, limit, skip } = parsePagination(req.query, 20, 100);
+    if (targetDateFilterStr) {
+      const candidates = await models.Appointment.find(filter)
+        .populate('customerId')
+        .populate('staffId')
+        .sort({ date: -1, time: 1 });
+      const matching = candidates.filter(a => getDateString(a.date) === targetDateFilterStr);
+      const total = matching.length;
+      const paged = matching.slice(skip, skip + limit);
+      return res.json({
+        success: true,
+        data: paged,
+        pagination: { page, limit, total, totalPages: Math.ceil(total / limit) }
+      });
+    }
     const total = await models.Appointment.countDocuments(filter);
     const appointments = await models.Appointment.find(filter)
       .populate('customerId')
@@ -833,10 +871,13 @@ router.get('/appointments', requirePermission('appointments.view'), safeHandler(
     });
   }
 
-  const appointments = await models.Appointment.find(filter)
+  const rawAppointments = await models.Appointment.find(filter)
     .populate('customerId')
     .populate('staffId')
     .sort({ date: -1, time: 1 });
+  const appointments = targetDateFilterStr
+    ? rawAppointments.filter(a => getDateString(a.date) === targetDateFilterStr)
+    : rawAppointments;
   res.json({ success: true, data: appointments });
 }, 'Failed to fetch appointments'));
 
@@ -1569,7 +1610,7 @@ router.get('/analytics/salon-health', requirePermission('reports.view'), safeHan
 
   const [reviews, products, allAppts] = await Promise.all([
     models.Review.find({ salonId }),
-    models.Product.find({ salonId }),
+    models.Product.find({ salonId, isArchived: { $ne: true } }),
     models.Appointment.find({ salonId })
   ]);
 
@@ -2248,12 +2289,14 @@ router.post('/invoices', sensitiveActionLimiter, requireIdempotency, requirePerm
       if (pId && mongoose.Types.ObjectId.isValid(pId)) {
         targetProduct = await models.Product.findOne({
           _id: pId,
-          salonId: req.user.salonId
+          salonId: req.user.salonId,
+          isArchived: { $ne: true }
         });
       }
       if (!targetProduct && (pId || item.name)) {
         targetProduct = await models.Product.findOne({
           salonId: req.user.salonId,
+          isArchived: { $ne: true },
           $or: [{ _id: pId }, { name: item.name }]
         });
       }
@@ -2568,16 +2611,42 @@ router.post('/invoices/:id/refund', sensitiveActionLimiter, requireIdempotency, 
 // ----------------------------------------------------
 // INVENTORY
 // ----------------------------------------------------
-const PRODUCT_FIELDS = ['name', 'sku', 'category', 'quantity', 'purchasePrice', 'sellingPrice', 'supplierId', 'lowStockThreshold', 'unit', 'minStock', 'reorderLevel', 'expiryDate'];
+const PRODUCT_FIELDS = ['name', 'sku', 'category', 'quantity', 'purchasePrice', 'sellingPrice', 'supplierId', 'lowStockThreshold', 'unit', 'minStock', 'reorderLevel', 'expiryDate', 'branchId'];
 const SUPPLIER_FIELDS = ['name', 'phone', 'email', 'address', 'outstandingDues'];
+
+const escapeRegex = (val = '') => String(val).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const VALID_MOVEMENT_TYPES = new Set(['SALE', 'REFUND', 'ADJUSTMENT', 'SERVICE_USAGE', 'PURCHASE', 'DAMAGE', 'MANUAL_CORRECTION']);
+const resolveMovementType = (rawType, rawReason, delta) => {
+  if (rawType && VALID_MOVEMENT_TYPES.has(String(rawType).toUpperCase())) {
+    return String(rawType).toUpperCase();
+  }
+  const reasonNorm = String(rawReason || '').trim().toLowerCase();
+  if (reasonNorm.startsWith('purchase') || reasonNorm.includes('restock')) return 'PURCHASE';
+  if (reasonNorm.startsWith('damage') || reasonNorm.includes('damaged')) return 'DAMAGE';
+  if (reasonNorm.startsWith('return') || reasonNorm.includes('returned')) return 'REFUND';
+  if (reasonNorm.startsWith('correction') || reasonNorm.includes('audit') || reasonNorm.includes('count')) return 'MANUAL_CORRECTION';
+  return delta > 0 ? 'PURCHASE' : 'ADJUSTMENT';
+};
 
 router.post('/products/:id/adjust-stock', sensitiveActionLimiter, requireIdempotency, requirePermission('inventory.edit'), validateObjectId, sanitizeBody(['delta', 'reason', 'type']), safeHandler(async (req, res) => {
   const delta = Number(req.body.delta);
   if (isNaN(delta) || !isFinite(delta) || delta === 0) {
-    return res.status(400).json({ success: false, message: 'Delta must be a non-zero number' });
+    return res.status(400).json({ success: false, message: 'Adjustment quantity must be a non-zero number' });
   }
 
-  const query = { _id: req.params.id, ...req.tenantFilter };
+  const isBranchScoped = ['STAFF', 'SALON_MANAGER'].includes(req.user.role) && Boolean(req.user.branchId);
+  const query = {
+    _id: req.params.id,
+    ...req.tenantFilter,
+    isArchived: { $ne: true }
+  };
+  if (isBranchScoped) {
+    query.$or = [
+      { branchId: req.user.branchId },
+      { branchId: { $exists: false } },
+      { branchId: null }
+    ];
+  }
   if (delta < 0) {
     query.quantity = { $gte: Math.abs(delta) };
   }
@@ -2589,12 +2658,25 @@ router.post('/products/:id/adjust-stock', sensitiveActionLimiter, requireIdempot
   );
 
   if (!product) {
+    const existing = await models.Product.findOne({ _id: req.params.id, ...req.tenantFilter })
+      .select('_id isArchived branchId quantity')
+      .lean();
+    if (!existing) {
+      return res.status(404).json({ success: false, message: 'Product not found' });
+    }
+    if (existing.isArchived) {
+      return res.status(400).json({ success: false, message: 'Cannot adjust stock for an archived product' });
+    }
+    if (isBranchScoped && existing.branchId && String(existing.branchId) !== String(req.user.branchId)) {
+      return res.status(403).json({ success: false, message: 'Unauthorized: Product belongs to another branch' });
+    }
     return res.status(400).json({ success: false, message: 'Insufficient inventory to perform deduction' });
   }
 
   // Authoritative InventoryMovement Audit Log
-  const movementType = req.body.type || (delta > 0 ? 'PURCHASE' : 'ADJUSTMENT');
-  await models.InventoryMovement.create({
+  const reasonText = String(req.body.reason || '').trim() || 'Manual inventory adjustment';
+  const movementType = resolveMovementType(req.body.type, reasonText, delta);
+  const movementRecord = await models.InventoryMovement.create({
     salonId: req.user.salonId,
     branchId: product.branchId || req.user.branchId,
     productId: product._id,
@@ -2604,11 +2686,14 @@ router.post('/products/:id/adjust-stock', sensitiveActionLimiter, requireIdempot
     previousQuantity: product.quantity - delta,
     changeQuantity: delta,
     newQuantity: product.quantity,
-    reason: req.body.reason || 'Manual inventory adjustment',
+    reason: reasonText,
     referenceType: 'Manual',
     userId: req.user._id,
     userName: req.user.name || 'Manager'
-  }).catch(err => console.error('Failed to create InventoryMovement for adjust-stock:', err));
+  }).catch(err => {
+    console.error('Failed to create InventoryMovement for adjust-stock:', err);
+    return null;
+  });
 
   await logAuditTrail({
     req,
@@ -2618,10 +2703,10 @@ router.post('/products/:id/adjust-stock', sensitiveActionLimiter, requireIdempot
     entityName: product.name,
     branchId: product.branchId || req.user.branchId,
     previousValue: { quantity: product.quantity - delta },
-    newValue: { quantity: product.quantity, delta, reason: req.body.reason }
+    newValue: { quantity: product.quantity, delta, reason: reasonText, movementType }
   });
 
-  res.json({ success: true, data: product });
+  res.json({ success: true, data: product, movement: movementRecord });
 }, 'Failed to adjust stock'));
 
 // @route   GET /api/inventory/movements (Full Stock Movement Audit Trail)
@@ -2677,6 +2762,25 @@ router.get('/inventory-consumptions', requirePermission('inventory.view'), safeH
 
 router.get('/products', requirePermission('inventory.view'), safeHandler(async (req, res) => {
   const filter = { ...req.tenantFilter };
+  if (req.query.includeArchived !== 'true') {
+    filter.isArchived = { $ne: true };
+  }
+  const isBranchScoped = ['STAFF', 'SALON_MANAGER'].includes(req.user.role) && Boolean(req.user.branchId);
+  const requestedBranchId = req.query.branchId;
+  if (isBranchScoped && requestedBranchId && String(requestedBranchId) !== String(req.user.branchId)) {
+    return res.status(403).json({ success: false, message: 'Unauthorized: You only have access to your assigned branch' });
+  }
+  const effectiveBranchId = isBranchScoped ? req.user.branchId : requestedBranchId;
+  if (effectiveBranchId) {
+    if (!mongoose.Types.ObjectId.isValid(effectiveBranchId)) {
+      return res.status(400).json({ success: false, message: 'Invalid branchId format' });
+    }
+    filter.$or = [
+      { branchId: effectiveBranchId },
+      { branchId: { $exists: false } },
+      { branchId: null }
+    ];
+  }
   if (req.query.category && req.query.category !== 'ALL') {
     filter.category = req.query.category;
   }
@@ -2710,42 +2814,299 @@ router.get('/products', requirePermission('inventory.view'), safeHandler(async (
 }, 'Failed to fetch products'));
 
 router.post('/products', requirePermission('inventory.edit'), sanitizeBody([...PRODUCT_FIELDS]), safeHandler(async (req, res) => {
+  const name = typeof req.body.name === 'string' ? req.body.name.trim() : '';
+  const sku = typeof req.body.sku === 'string' ? req.body.sku.trim() : '';
+  if (!name) {
+    return res.status(400).json({ success: false, message: 'Product name is required' });
+  }
+  if (!sku) {
+    return res.status(400).json({ success: false, message: 'Product SKU is required' });
+  }
+
   const purchasePrice = Number(req.body.purchasePrice);
   const sellingPrice = Number(req.body.sellingPrice);
-  const quantity = Number(req.body.quantity);
+  const quantity = req.body.quantity === undefined || req.body.quantity === '' ? 0 : Number(req.body.quantity);
+  const minStock = req.body.minStock === undefined || req.body.minStock === '' ? 5 : Number(req.body.minStock);
+  const reorderLevel = req.body.reorderLevel === undefined || req.body.reorderLevel === '' ? 10 : Number(req.body.reorderLevel);
+  const lowStockThreshold = req.body.lowStockThreshold === undefined || req.body.lowStockThreshold === ''
+    ? minStock
+    : Number(req.body.lowStockThreshold);
 
   if (isNaN(purchasePrice) || !isFinite(purchasePrice) || purchasePrice < 0 ||
       isNaN(sellingPrice) || !isFinite(sellingPrice) || sellingPrice < 0) {
     return res.status(400).json({ success: false, message: 'Valid non-negative purchase and selling prices are required' });
   }
-  if (!isNaN(quantity) && (!isFinite(quantity) || quantity < 0)) {
-    return res.status(400).json({ success: false, message: 'Product quantity cannot be negative' });
+  if (isNaN(quantity) || !isFinite(quantity) || quantity < 0) {
+    return res.status(400).json({ success: false, message: 'Product quantity must be a non-negative number' });
+  }
+  if (isNaN(minStock) || !isFinite(minStock) || minStock < 0 ||
+      isNaN(reorderLevel) || !isFinite(reorderLevel) || reorderLevel < 0 ||
+      isNaN(lowStockThreshold) || !isFinite(lowStockThreshold) || lowStockThreshold < 0) {
+    return res.status(400).json({ success: false, message: 'Stock alert thresholds must be non-negative numbers' });
   }
 
-  const product = await models.Product.create({
-    ...req.body,
+  // Enforce unique active SKU per salon (case-insensitive)
+  const duplicateSku = await models.Product.findOne({
+    salonId: req.user.salonId,
+    isArchived: { $ne: true },
+    sku: new RegExp(`^${escapeRegex(sku)}$`, 'i')
+  }).select('_id sku').lean();
+  if (duplicateSku) {
+    return res.status(409).json({ success: false, message: `A product with SKU "${sku}" already exists in your inventory` });
+  }
+
+  // Branch ownership & validation
+  const isBranchScoped = ['STAFF', 'SALON_MANAGER'].includes(req.user.role) && Boolean(req.user.branchId);
+  let targetBranchId = req.body.branchId ? String(req.body.branchId).trim() : null;
+  if (isBranchScoped) {
+    if (targetBranchId && targetBranchId !== String(req.user.branchId)) {
+      return res.status(403).json({ success: false, message: 'Unauthorized: Cannot create products for another branch' });
+    }
+    targetBranchId = req.user.branchId;
+  } else if (targetBranchId) {
+    if (!mongoose.Types.ObjectId.isValid(targetBranchId)) {
+      return res.status(400).json({ success: false, message: 'Invalid branchId format' });
+    }
+    const branchExists = await models.Branch.exists({ _id: targetBranchId, salonId: req.user.salonId });
+    if (!branchExists) {
+      return res.status(404).json({ success: false, message: 'Branch not found for this salon' });
+    }
+  } else if (req.user.branchId) {
+    targetBranchId = req.user.branchId;
+  }
+
+  // Supplier validation (avoid CastError on empty string)
+  let supplierId = req.body.supplierId ? String(req.body.supplierId).trim() : null;
+  if (supplierId) {
+    if (!mongoose.Types.ObjectId.isValid(supplierId)) {
+      return res.status(400).json({ success: false, message: 'Invalid supplierId format' });
+    }
+    const supplierExists = await models.Supplier.exists({ _id: supplierId, salonId: req.user.salonId });
+    if (!supplierExists) {
+      return res.status(404).json({ success: false, message: 'Selected supplier was not found for this salon' });
+    }
+  }
+
+  // Expiry date validation
+  let expiryDate = null;
+  if (req.body.expiryDate) {
+    const parsedExp = new Date(req.body.expiryDate);
+    if (isNaN(parsedExp.getTime())) {
+      return res.status(400).json({ success: false, message: 'Invalid expiry date format' });
+    }
+    expiryDate = parsedExp;
+  }
+
+  const productData = {
+    name,
+    sku,
+    category: req.body.category ? String(req.body.category).trim() : 'Hair Care',
+    unit: req.body.unit ? String(req.body.unit).trim() : 'units',
+    quantity,
+    minStock,
+    reorderLevel,
+    lowStockThreshold,
     purchasePrice,
     sellingPrice,
-    quantity: isNaN(quantity) ? 0 : quantity,
-    salonId: req.user.salonId
+    salonId: req.user.salonId,
+    status: 'Active',
+    isArchived: false
+  };
+  if (targetBranchId) productData.branchId = targetBranchId;
+  if (supplierId) productData.supplierId = supplierId;
+  if (expiryDate) productData.expiryDate = expiryDate;
+
+  const product = await models.Product.create(productData);
+  const populated = await models.Product.findById(product._id).populate('supplierId');
+
+  await logAuditTrail({
+    req,
+    action: 'CREATE',
+    entity: 'Product',
+    entityId: product._id,
+    entityName: product.name,
+    branchId: product.branchId || req.user.branchId,
+    newValue: { name: product.name, sku: product.sku, quantity: product.quantity, sellingPrice: product.sellingPrice }
   });
-  res.status(201).json({ success: true, data: product });
+
+  res.status(201).json({ success: true, data: populated || product });
 }, 'Failed to create product'));
 
 router.put('/products/:id', requirePermission('inventory.edit'), validateObjectId, sanitizeBody([...PRODUCT_FIELDS]), safeHandler(async (req, res) => {
+  const existing = await models.Product.findOne({ _id: req.params.id, ...req.tenantFilter });
+  if (!existing) return res.status(404).json({ success: false, message: 'Product not found' });
+  if (existing.isArchived) {
+    return res.status(400).json({ success: false, message: 'Archived products cannot be edited' });
+  }
+
+  const isBranchScoped = ['STAFF', 'SALON_MANAGER'].includes(req.user.role) && Boolean(req.user.branchId);
+  if (isBranchScoped && existing.branchId && String(existing.branchId) !== String(req.user.branchId)) {
+    return res.status(403).json({ success: false, message: 'Unauthorized: Product belongs to another branch' });
+  }
+
+  const setFields = {};
+  const unsetFields = {};
+
+  if (req.body.name !== undefined) {
+    const trimmedName = String(req.body.name).trim();
+    if (!trimmedName) return res.status(400).json({ success: false, message: 'Product name cannot be empty' });
+    setFields.name = trimmedName;
+  }
+  if (req.body.sku !== undefined) {
+    const trimmedSku = String(req.body.sku).trim();
+    if (!trimmedSku) return res.status(400).json({ success: false, message: 'Product SKU cannot be empty' });
+    const dupSku = await models.Product.findOne({
+      _id: { $ne: existing._id },
+      salonId: req.user.salonId,
+      isArchived: { $ne: true },
+      sku: new RegExp(`^${escapeRegex(trimmedSku)}$`, 'i')
+    }).select('_id').lean();
+    if (dupSku) {
+      return res.status(409).json({ success: false, message: `Another active product already uses SKU "${trimmedSku}"` });
+    }
+    setFields.sku = trimmedSku;
+  }
+  if (req.body.category !== undefined) setFields.category = String(req.body.category).trim();
+  if (req.body.unit !== undefined) setFields.unit = String(req.body.unit).trim() || 'units';
+
+  for (const numField of ['quantity', 'minStock', 'reorderLevel', 'lowStockThreshold', 'purchasePrice', 'sellingPrice']) {
+    if (req.body[numField] !== undefined) {
+      const n = Number(req.body[numField]);
+      if (isNaN(n) || !isFinite(n) || n < 0) {
+        return res.status(400).json({ success: false, message: `${numField} must be a non-negative number` });
+      }
+      setFields[numField] = n;
+    }
+  }
+
+  if (req.body.supplierId !== undefined) {
+    const sId = req.body.supplierId ? String(req.body.supplierId).trim() : '';
+    if (!sId) {
+      unsetFields.supplierId = 1;
+    } else {
+      if (!mongoose.Types.ObjectId.isValid(sId)) {
+        return res.status(400).json({ success: false, message: 'Invalid supplierId format' });
+      }
+      const supplierExists = await models.Supplier.exists({ _id: sId, salonId: req.user.salonId });
+      if (!supplierExists) {
+        return res.status(404).json({ success: false, message: 'Selected supplier was not found for this salon' });
+      }
+      setFields.supplierId = sId;
+    }
+  }
+
+  if (req.body.expiryDate !== undefined) {
+    if (!req.body.expiryDate) {
+      unsetFields.expiryDate = 1;
+    } else {
+      const parsedExp = new Date(req.body.expiryDate);
+      if (isNaN(parsedExp.getTime())) {
+        return res.status(400).json({ success: false, message: 'Invalid expiry date format' });
+      }
+      setFields.expiryDate = parsedExp;
+    }
+  }
+
+  const updateDoc = {};
+  if (Object.keys(setFields).length > 0) updateDoc.$set = setFields;
+  if (Object.keys(unsetFields).length > 0) updateDoc.$unset = unsetFields;
+
   const product = await models.Product.findOneAndUpdate(
-    { _id: req.params.id, ...req.tenantFilter },
-    req.body,
+    { _id: req.params.id, ...req.tenantFilter, isArchived: { $ne: true } },
+    Object.keys(updateDoc).length > 0 ? updateDoc : { $set: {} },
     { new: true, runValidators: true }
-  );
+  ).populate('supplierId');
+
   if (!product) return res.status(404).json({ success: false, message: 'Product not found' });
   res.json({ success: true, data: product });
 }, 'Failed to update product'));
 
 router.delete('/products/:id', requirePermission('inventory.edit'), validateObjectId, safeHandler(async (req, res) => {
-  const product = await models.Product.findOneAndDelete({ _id: req.params.id, ...req.tenantFilter });
+  const product = await models.Product.findOne({ _id: req.params.id, ...req.tenantFilter });
   if (!product) return res.status(404).json({ success: false, message: 'Product not found' });
-  res.json({ success: true, message: 'Product removed' });
+
+  const isBranchScoped = ['STAFF', 'SALON_MANAGER'].includes(req.user.role) && Boolean(req.user.branchId);
+  if (isBranchScoped && product.branchId && String(product.branchId) !== String(req.user.branchId)) {
+    return res.status(403).json({ success: false, message: 'Unauthorized: Product belongs to another branch' });
+  }
+  if (req.query.branchId) {
+    if (!mongoose.Types.ObjectId.isValid(req.query.branchId)) {
+      return res.status(400).json({ success: false, message: 'Invalid branchId format' });
+    }
+    if (product.branchId && String(product.branchId) !== String(req.query.branchId)) {
+      return res.status(403).json({ success: false, message: 'Unauthorized: Product belongs to another branch' });
+    }
+  }
+
+  if (product.isArchived) {
+    return res.json({
+      success: true,
+      archived: true,
+      deleted: false,
+      message: 'Product is already archived',
+      data: product
+    });
+  }
+
+  const [hasInvoiceHistory, hasMovementHistory, hasConsumptionHistory, hasServiceRecipe] = await Promise.all([
+    models.Invoice.exists({ salonId: product.salonId, 'products.productId': product._id }),
+    models.InventoryMovement.exists({ salonId: product.salonId, productId: product._id }),
+    models.InventoryConsumption.exists({ salonId: product.salonId, productId: product._id }),
+    models.Service.exists({ salonId: product.salonId, 'requiredProducts.productId': product._id })
+  ]);
+
+  if (hasInvoiceHistory || hasMovementHistory || hasConsumptionHistory || hasServiceRecipe) {
+    const archived = await models.Product.findOneAndUpdate(
+      { _id: product._id, ...req.tenantFilter },
+      {
+        $set: {
+          status: 'Archived',
+          isArchived: true,
+          archivedAt: new Date(),
+          archivedBy: req.user._id
+        }
+      },
+      { new: true }
+    );
+
+    await logAuditTrail({
+      req,
+      action: 'STATUS_CHANGE',
+      entity: 'Product',
+      entityId: product._id,
+      entityName: product.name,
+      branchId: product.branchId || req.user.branchId,
+      previousValue: { status: product.status || 'Active', isArchived: false },
+      newValue: { status: 'Archived', isArchived: true, reason: 'Archived due to existing transaction/movement history' }
+    });
+
+    return res.json({
+      success: true,
+      archived: true,
+      deleted: false,
+      message: 'Product has historical invoice or stock records and was safely archived.',
+      data: archived
+    });
+  }
+
+  await models.Product.findOneAndDelete({ _id: product._id, ...req.tenantFilter });
+
+  await logAuditTrail({
+    req,
+    action: 'DELETE',
+    entity: 'Product',
+    entityId: product._id,
+    entityName: product.name,
+    branchId: product.branchId || req.user.branchId,
+    previousValue: { name: product.name, sku: product.sku, quantity: product.quantity }
+  });
+
+  res.json({
+    success: true,
+    archived: false,
+    deleted: true,
+    message: 'Product permanently deleted.'
+  });
 }, 'Failed to delete product'));
 
 router.get('/suppliers', requirePermission('inventory.view'), safeHandler(async (req, res) => {
@@ -3210,8 +3571,11 @@ router.get('/dashboard/stats', requirePermission('reports.view'), safeHandler(as
       todayProductCosts: stats.today.productCosts,
       todayCommissions: stats.today.commissions,
       todayProfit: stats.today.profit,
-      todayAppointments: stats.today.appointments,
+      todayAppointments: stats.today.validAppointments,
+      todayActiveAppointments: stats.today.appointments,
+      todayPendingAppointments: stats.today.pendingAppointments,
       todayCompletedAppointments: stats.today.completedAppointments,
+      upcomingAppointments: stats.upcomingAppointments,
       todayInvoices: stats.today.invoices,
       monthlyRevenue: stats.monthly.revenue,
       monthlyBilledRevenue: stats.monthly.billedRevenue,

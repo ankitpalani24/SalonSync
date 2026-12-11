@@ -216,7 +216,7 @@ const Dashboard = ({ setActivePage }) => {
   const salonAppointments = tenantFilter(db.appointments || []);
   const salonExpenses = tenantFilter(db.expenses || []);
   const salonCustomers = tenantFilter(db.customers || []);
-  const salonProducts = tenantFilter(db.products || []);
+  const salonProducts = tenantFilter(db.products || []).filter(p => !p.isArchived);
   const salonStaff = tenantFilter(db.staff || []);
   const salonBranches = tenantFilter(db.branches || []);
 
@@ -233,34 +233,38 @@ const Dashboard = ({ setActivePage }) => {
   const branchStaff = salonStaff.filter(s => matchBranch(s.branchId));
   const branchProducts = salonProducts.filter(p => matchBranch(p.branchId, { allowSharedWithoutBranch: true }));
 
-  // Date ranges
+  // Date ranges (preserving UTC-midnight calendar dates stored as YYYY-MM-DDT00:00:00.000Z)
   const now = new Date();
   const currentMonthName = now.toLocaleString('default', { month: 'long' });
-
-  const isToday = (dateVal) => {
-    if (!dateVal) return false;
+  const toLocalYmd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const getCalendarYmd = (dateVal) => {
+    if (!dateVal) return null;
+    if (typeof dateVal === 'string') {
+      const trimmed = dateVal.trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+      if (/^\d{4}-\d{2}-\d{2}T00:00:00(\.000)?Z?$/i.test(trimmed)) return trimmed.slice(0, 10);
+    }
     const d = new Date(dateVal);
-    return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+    if (isNaN(d.getTime())) return null;
+    if (d.toISOString().endsWith('T00:00:00.000Z')) return d.toISOString().slice(0, 10);
+    return toLocalYmd(d);
   };
-
+  const todayYmd = toLocalYmd(now);
   const yesterdayDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
-  const isYesterday = (dateVal) => {
-    if (!dateVal) return false;
-    const d = new Date(dateVal);
-    return d.getFullYear() === yesterdayDate.getFullYear() && d.getMonth() === yesterdayDate.getMonth() && d.getDate() === yesterdayDate.getDate();
-  };
-
-  const isThisMonth = (dateVal) => {
-    if (!dateVal) return false;
-    const d = new Date(dateVal);
-    return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth();
-  };
-
+  const yesterdayYmd = toLocalYmd(yesterdayDate);
+  const thisMonthPrefix = todayYmd.slice(0, 7);
   const lastMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const lastMonthPrefix = `${lastMonthDate.getFullYear()}-${String(lastMonthDate.getMonth() + 1).padStart(2, '0')}`;
+
+  const isToday = (dateVal) => getCalendarYmd(dateVal) === todayYmd;
+  const isYesterday = (dateVal) => getCalendarYmd(dateVal) === yesterdayYmd;
+  const isThisMonth = (dateVal) => {
+    const ymd = getCalendarYmd(dateVal);
+    return Boolean(ymd && ymd.startsWith(thisMonthPrefix));
+  };
   const isLastMonth = (dateVal) => {
-    if (!dateVal) return false;
-    const d = new Date(dateVal);
-    return d.getFullYear() === lastMonthDate.getFullYear() && d.getMonth() === lastMonthDate.getMonth();
+    const ymd = getCalendarYmd(dateVal);
+    return Boolean(ymd && ymd.startsWith(lastMonthPrefix));
   };
 
   // ────────────────────────────────────────────────────────────────────────────
@@ -386,10 +390,34 @@ const Dashboard = ({ setActivePage }) => {
     ? backendStats.profitMargin
     : (monthlyRevenue > 0 ? Number(((netProfit / monthlyRevenue) * 100).toFixed(1)) : 0);
 
-  // Today's Appointments
-  const todayActiveAppointments = branchAppointments.filter(a => isToday(a.date) && ['Scheduled', 'Confirmed', 'In Progress'].includes(a.status));
-  const todayAppointmentCount = backendStats?.todayAppointments !== undefined ? backendStats.todayAppointments : todayActiveAppointments.length;
-  const todayCompletedCount = backendStats?.todayCompletedAppointments !== undefined ? backendStats.todayCompletedAppointments : branchAppointments.filter(a => isToday(a.date) && a.status === 'Completed').length;
+  // Today's Appointments (valid scheduled for today excluding Cancelled), Completed today, and Upcoming
+  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+  const parseLocalApptMinutes = (timeStr) => {
+    if (!timeStr || typeof timeStr !== 'string') return null;
+    const m24 = timeStr.trim().match(/^([01]?\d|2[0-3]):([0-5]\d)$/);
+    if (m24) return Number(m24[1]) * 60 + Number(m24[2]);
+    return null;
+  };
+  const todayValidAppointments = branchAppointments.filter(a => {
+    if (!isToday(a.date)) return false;
+    return String(a.status || '').trim().toLowerCase() !== 'cancelled';
+  });
+  const localTodayCompletedCount = todayValidAppointments.filter(a => String(a.status || '').trim().toLowerCase() === 'completed').length;
+  const localUpcomingCount = branchAppointments.filter(a => {
+    const st = String(a.status || '').trim().toLowerCase();
+    if (st === 'cancelled' || st === 'completed') return false;
+    const ymd = getCalendarYmd(a.date);
+    if (!ymd) return false;
+    if (ymd > todayYmd) return true;
+    if (ymd === todayYmd) {
+      const mins = parseLocalApptMinutes(a.time);
+      return mins === null || mins >= nowMinutes;
+    }
+    return false;
+  }).length;
+  const todayAppointmentCount = backendStats?.todayAppointments !== undefined ? backendStats.todayAppointments : todayValidAppointments.length;
+  const todayCompletedCount = backendStats?.todayCompletedAppointments !== undefined ? backendStats.todayCompletedAppointments : localTodayCompletedCount;
+  const upcomingAppointmentCount = backendStats?.upcomingAppointments !== undefined ? backendStats.upcomingAppointments : localUpcomingCount;
 
   // Total Customers
   const totalCustomers = backendStats?.totalCustomers !== undefined ? backendStats.totalCustomers : salonCustomers.length;
@@ -1493,8 +1521,8 @@ const Dashboard = ({ setActivePage }) => {
           icon={Calendar}
           iconColor="var(--olive-light)"
           subtitle={
-            todayCompletedCount > 0 || todayAppointmentCount > 0
-              ? `${todayCompletedCount} completed · ${todayAppointmentCount} upcoming`
+            todayCompletedCount > 0 || todayAppointmentCount > 0 || upcomingAppointmentCount > 0
+              ? `${todayCompletedCount} completed · ${upcomingAppointmentCount} upcoming`
               : 'No appointments scheduled today'
           }
           delay={105}

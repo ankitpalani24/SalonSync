@@ -71,7 +71,7 @@ const Services = () => {
   const [recipeQty, setRecipeQty] = useState(10);
   const [recipeUnit, setRecipeUnit] = useState('ml');
 
-  const products = tenantFilter(db.products || []);
+  const products = tenantFilter(db.products || []).filter(p => !p.isArchived);
 
   // Package Form state
   const [pkgName, setPkgName] = useState('');

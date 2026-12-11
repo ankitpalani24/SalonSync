@@ -363,10 +363,15 @@ const ProductSchema = new mongoose.Schema({
   sellingPrice: { type: Number, required: true, min: 0 },
   supplierId: { type: mongoose.Schema.Types.ObjectId, ref: 'Supplier' },
   expiryDate: { type: Date },
-  lowStockThreshold: { type: Number, default: 5, min: 0 }
+  lowStockThreshold: { type: Number, default: 5, min: 0 },
+  status: { type: String, enum: ['Active', 'Archived'], default: 'Active' },
+  isArchived: { type: Boolean, default: false },
+  archivedAt: { type: Date, default: null },
+  archivedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null }
 }, { timestamps: true });
 
 ProductSchema.index({ salonId: 1, sku: 1 });
+ProductSchema.index({ salonId: 1, isArchived: 1 });
 ProductSchema.index({ salonId: 1, quantity: 1 });
 ProductSchema.index({ salonId: 1, branchId: 1 });
 ProductSchema.index({ salonId: 1, category: 1 });

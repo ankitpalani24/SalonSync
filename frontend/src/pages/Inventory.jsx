@@ -1,18 +1,45 @@
 import React, { useState } from 'react';
 import {
-  Plus, Package, Truck, AlertTriangle, ArrowUpRight, ArrowDownRight, Edit, Search, X,
-  Bookmark, History, Clock, User, Scissors, Calendar, CheckCircle2, ShieldAlert
+  Plus, Package, Truck, AlertTriangle, Edit, Trash2, X,
+  History
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { EmptyState, DataGridHeader } from '../components/UIComponents';
 
+const ADJUSTMENT_REASONS = [
+  { value: 'Purchase', label: 'Purchase / Restock', defaultDir: 'in', movementType: 'PURCHASE' },
+  { value: 'Damaged', label: 'Damaged / Expired', defaultDir: 'out', movementType: 'DAMAGE' },
+  { value: 'Returned', label: 'Returned', defaultDir: 'in', movementType: 'REFUND' },
+  { value: 'Correction', label: 'Stock Correction', defaultDir: 'in', movementType: 'MANUAL_CORRECTION' },
+  { value: 'Other', label: 'Other', defaultDir: 'in', movementType: 'ADJUSTMENT' }
+];
+
 const Inventory = () => {
-  const { tenantFilter, db, addProduct, updateProduct, updateProductQuantity, addSupplier, hasPermission, PERMISSIONS } = useApp();
+  const {
+    tenantFilter,
+    currentBranch,
+    db,
+    addProduct,
+    updateProduct,
+    updateProductQuantity,
+    deleteProduct,
+    addSupplier,
+    addToast,
+    hasPermission,
+    PERMISSIONS
+  } = useApp();
   const [editingProduct, setEditingProduct] = useState(null);
 
-  const products = tenantFilter(db.products || []);
+  const canEditInventory = hasPermission(PERMISSIONS.INVENTORY_EDIT);
+  const salonProducts = tenantFilter(db.products || []).filter(p => !p.isArchived);
+  const products = salonProducts.filter(p => {
+    if (!currentBranch?._id || !p.branchId) return true;
+    const bid = typeof p.branchId === 'object' ? p.branchId?._id : p.branchId;
+    return String(bid) === String(currentBranch._id);
+  });
   const suppliers = tenantFilter(db.suppliers || []);
   const consumptionLogs = tenantFilter(db.inventoryConsumptions || []);
+  const movementLogs = tenantFilter(db.inventoryMovements || []);
   const lowStockProducts = products.filter(p => p.quantity <= (p.reorderLevel || p.lowStockThreshold || 5));
 
   const [activePane, setActivePane] = useState('stock'); // 'stock', 'audit', 'suppliers'
@@ -23,6 +50,10 @@ const Inventory = () => {
   const [showSuppModal, setShowSuppModal] = useState(false);
   const [showStockAdjustModal, setShowStockAdjustModal] = useState(false);
   const [selectedProd, setSelectedProd] = useState(null);
+  const [deleteTargetProd, setDeleteTargetProd] = useState(null);
+  const [isSubmittingProduct, setIsSubmittingProduct] = useState(false);
+  const [isAdjustingStock, setIsAdjustingStock] = useState(false);
+  const [isDeletingProd, setIsDeletingProd] = useState(false);
 
   // Form states - Product
   const [prodName, setProdName] = useState('');
@@ -36,6 +67,7 @@ const Inventory = () => {
   const [prodSellPrice, setProdSellPrice] = useState(0);
   const [prodSuppId, setProdSuppId] = useState('');
   const [prodExpiryDate, setProdExpiryDate] = useState('');
+  const [prodFormError, setProdFormError] = useState('');
 
   // Form states - Supplier
   const [suppName, setSuppName] = useState('');
@@ -46,15 +78,26 @@ const Inventory = () => {
   // Form states - Stock Adjust
   const [adjustQty, setAdjustQty] = useState(1);
   const [adjustAction, setAdjustAction] = useState('in'); // 'in' or 'out'
+  const [adjustReason, setAdjustReason] = useState('Purchase');
+  const [adjustNotes, setAdjustNotes] = useState('');
+  const [adjustError, setAdjustError] = useState('');
 
   // Filtered Products
-  const filteredProducts = products.filter(p => 
+  const filteredProducts = products.filter(p =>
     (p.name && p.name.toLowerCase().includes(searchTerm.toLowerCase())) ||
     (p.sku && p.sku.toLowerCase().includes(searchTerm.toLowerCase())) ||
     (p.category && p.category.toLowerCase().includes(searchTerm.toLowerCase()))
   );
 
-  // Filtered Audit Consumption Logs
+  // Filtered Stock Movements & Audit Consumption Logs
+  const filteredMovementLogs = movementLogs.filter(m =>
+    (m.productName && m.productName.toLowerCase().includes(searchTerm.toLowerCase())) ||
+    (m.sku && m.sku.toLowerCase().includes(searchTerm.toLowerCase())) ||
+    (m.type && m.type.toLowerCase().includes(searchTerm.toLowerCase())) ||
+    (m.reason && m.reason.toLowerCase().includes(searchTerm.toLowerCase())) ||
+    (m.userName && m.userName.toLowerCase().includes(searchTerm.toLowerCase()))
+  );
+
   const filteredAuditLogs = consumptionLogs.filter(log =>
     (log.productName && log.productName.toLowerCase().includes(searchTerm.toLowerCase())) ||
     (log.serviceName && log.serviceName.toLowerCase().includes(searchTerm.toLowerCase())) ||
@@ -64,29 +107,63 @@ const Inventory = () => {
 
   const handleProductSubmit = async (e) => {
     e.preventDefault();
-    const payload = {
-      name: prodName,
-      sku: prodSku,
-      category: prodCat,
-      quantity: Number(prodQty),
-      unit: prodUnit || 'units',
-      minStock: Number(prodMinStock),
-      reorderLevel: Number(prodReorderLevel),
-      lowStockThreshold: Number(prodReorderLevel),
-      purchasePrice: Number(prodBuyPrice),
-      sellingPrice: Number(prodSellPrice),
-      supplierId: prodSuppId || null,
-      expiryDate: prodExpiryDate || null
-    };
+    if (isSubmittingProduct) return;
 
-    const res = editingProduct
-      ? await updateProduct(editingProduct._id, payload)
-      : await addProduct(payload);
+    const cleanName = prodName.trim();
+    const cleanSku = prodSku.trim();
+    const qtyNum = Number(prodQty);
+    const minNum = Number(prodMinStock);
+    const reorderNum = Number(prodReorderLevel);
+    const buyNum = Number(prodBuyPrice);
+    const sellNum = Number(prodSellPrice);
 
-    if (res) {
-      setShowProdModal(false);
-      setEditingProduct(null);
-      resetProductForm();
+    if (!cleanName) {
+      setProdFormError('Product name is required.');
+      return;
+    }
+    if (!cleanSku) {
+      setProdFormError('SKU code is required.');
+      return;
+    }
+    if (isNaN(qtyNum) || qtyNum < 0 || isNaN(buyNum) || buyNum < 0 || isNaN(sellNum) || sellNum < 0) {
+      setProdFormError('Stock quantity, buy price, and retail price must be valid non-negative numbers.');
+      return;
+    }
+    if (isNaN(minNum) || minNum < 0 || isNaN(reorderNum) || reorderNum < 0) {
+      setProdFormError('Min stock and reorder thresholds must be zero or positive.');
+      return;
+    }
+
+    setProdFormError('');
+    setIsSubmittingProduct(true);
+    try {
+      const payload = {
+        name: cleanName,
+        sku: cleanSku,
+        category: prodCat,
+        quantity: qtyNum,
+        unit: prodUnit || 'units',
+        minStock: minNum,
+        reorderLevel: reorderNum,
+        lowStockThreshold: minNum,
+        purchasePrice: buyNum,
+        sellingPrice: sellNum,
+        supplierId: prodSuppId || null,
+        expiryDate: prodExpiryDate || null,
+        branchId: currentBranch?._id || undefined
+      };
+
+      const res = editingProduct
+        ? await updateProduct(editingProduct._id, payload)
+        : await addProduct(payload);
+
+      if (res) {
+        setShowProdModal(false);
+        setEditingProduct(null);
+        resetProductForm();
+      }
+    } finally {
+      setIsSubmittingProduct(false);
     }
   };
 
@@ -102,27 +179,30 @@ const Inventory = () => {
     setProdSellPrice(0);
     setProdSuppId('');
     setProdExpiryDate('');
+    setProdFormError('');
   };
 
   const handleOpenEdit = (p) => {
     setEditingProduct(p);
-    setProdName(p.name);
-    setProdSku(p.sku);
+    setProdName(p.name || '');
+    setProdSku(p.sku || '');
     setProdCat(p.category || 'Hair Care');
-    setProdQty(p.quantity || 0);
+    setProdQty(p.quantity ?? 0);
     setProdUnit(p.unit || 'units');
     setProdMinStock(p.minStock !== undefined ? p.minStock : 5);
     setProdReorderLevel(p.reorderLevel !== undefined ? p.reorderLevel : 10);
-    setProdBuyPrice(p.purchasePrice || 0);
-    setProdSellPrice(p.sellingPrice || 0);
-    setProdSuppId(p.supplierId || '');
+    setProdBuyPrice(p.purchasePrice ?? 0);
+    setProdSellPrice(p.sellingPrice ?? 0);
+    const sid = typeof p.supplierId === 'object' ? (p.supplierId?._id || '') : (p.supplierId || '');
+    setProdSuppId(sid);
     setProdExpiryDate(p.expiryDate ? new Date(p.expiryDate).toISOString().split('T')[0] : '');
+    setProdFormError('');
     setShowProdModal(true);
   };
 
-  const handleSupplierSubmit = (e) => {
+  const handleSupplierSubmit = async (e) => {
     e.preventDefault();
-    addSupplier({
+    await addSupplier({
       name: suppName,
       phone: suppPhone,
       email: suppEmail,
@@ -140,15 +220,76 @@ const Inventory = () => {
     setSelectedProd(prod);
     setAdjustQty(1);
     setAdjustAction('in');
+    setAdjustReason('Purchase');
+    setAdjustNotes('');
+    setAdjustError('');
     setShowStockAdjustModal(true);
   };
 
+  const handleAdjustActionChange = (dir) => {
+    setAdjustAction(dir);
+    setAdjustError('');
+    if (dir === 'out' && adjustReason === 'Purchase') {
+      setAdjustReason('Damaged');
+    } else if (dir === 'in' && adjustReason === 'Damaged') {
+      setAdjustReason('Purchase');
+    }
+  };
+
+  const parsedAdjustQty = Number(adjustQty);
+  const currentSelectedStock = Number(selectedProd?.quantity || 0);
+  const effectiveDelta = !isNaN(parsedAdjustQty) && parsedAdjustQty > 0
+    ? (adjustAction === 'in' ? parsedAdjustQty : -parsedAdjustQty)
+    : 0;
+  const previewUpdatedStock = currentSelectedStock + effectiveDelta;
+
   const handleStockAdjustSubmit = async (e) => {
     e.preventDefault();
-    const delta = adjustAction === 'in' ? Number(adjustQty) : -Number(adjustQty);
-    const res = await updateProductQuantity(selectedProd._id, delta, 'Manual inventory adjustment');
-    if (res) {
-      setShowStockAdjustModal(false);
+    if (!selectedProd || isAdjustingStock) return;
+
+    const qty = Number(adjustQty);
+    if (isNaN(qty) || !isFinite(qty) || qty <= 0) {
+      setAdjustError('Adjustment quantity must be greater than 0.');
+      return;
+    }
+
+    const delta = adjustAction === 'in' ? qty : -qty;
+    if (currentSelectedStock + delta < 0) {
+      setAdjustError(`Cannot decrease stock below 0 (Available: ${currentSelectedStock} ${selectedProd.unit || 'units'}).`);
+      return;
+    }
+
+    const reasonCfg = ADJUSTMENT_REASONS.find(r => r.value === adjustReason);
+    const fullReason = adjustNotes.trim()
+      ? `${adjustReason}: ${adjustNotes.trim()}`
+      : adjustReason;
+    const movementType = reasonCfg?.movementType || (delta > 0 ? 'PURCHASE' : 'ADJUSTMENT');
+
+    setAdjustError('');
+    setIsAdjustingStock(true);
+    try {
+      const res = await updateProductQuantity(selectedProd._id, delta, fullReason, movementType);
+      if (res) {
+        setShowStockAdjustModal(false);
+        setSelectedProd(null);
+      }
+    } finally {
+      setIsAdjustingStock(false);
+    }
+  };
+
+  const handleConfirmDeleteProduct = async () => {
+    if (!deleteTargetProd || isDeletingProd) return;
+    setIsDeletingProd(true);
+    try {
+      const res = await deleteProduct(deleteTargetProd._id);
+      if (res && res.success) {
+        setDeleteTargetProd(null);
+      } else if (addToast && !res) {
+        // Error toast already emitted by AppContext
+      }
+    } finally {
+      setIsDeletingProd(false);
     }
   };
 
@@ -196,7 +337,7 @@ const Inventory = () => {
           onClick={() => setActivePane('audit')}
         >
           <History size={15} />
-          <span>Service Consumption Audit History ({consumptionLogs.length})</span>
+          <span>Stock Movements & Audit History ({movementLogs.length + consumptionLogs.length})</span>
         </button>
         <button
           className={`crm-tab-btn ${activePane === 'suppliers' ? 'active' : ''}`}
@@ -249,7 +390,10 @@ const Inventory = () => {
                     const reorderLvl = p.reorderLevel !== undefined ? p.reorderLevel : 10;
                     const isLow = p.quantity <= reorderLvl;
                     const isCritical = p.quantity <= minStk;
-                    const supp = suppliers.find(s => String(s._id) === String(p.supplierId));
+                    const sidVal = typeof p.supplierId === 'object' ? p.supplierId?._id : p.supplierId;
+                    const supp = (typeof p.supplierId === 'object' && p.supplierId?.name)
+                      ? p.supplierId
+                      : suppliers.find(s => String(s._id) === String(sidVal));
                     const expStr = p.expiryDate ? new Date(p.expiryDate).toLocaleDateString() : 'N/A';
 
                     return (
@@ -292,18 +436,33 @@ const Inventory = () => {
                         </td>
                         <td>{supp ? supp.name : 'Direct Vendor'}</td>
                         <td style={{ textAlign: 'center' }}>
-                          <div style={{ display: 'flex', gap: '0.4rem', justifyContent: 'center' }}>
-                            <button onClick={() => handleOpenStockAdjust(p)} className="outline-btn" style={{ padding: '0.25rem 0.5rem', fontSize: '0.7rem' }}>
-                              Stock +/-
-                            </button>
-                            <button
-                              onClick={() => handleOpenEdit(p)}
-                              className="outline-btn"
-                              style={{ padding: '0.25rem 0.5rem', fontSize: '0.7rem', borderColor: 'var(--gold-primary)', color: 'var(--gold-primary)' }}
-                            >
-                              Edit
-                            </button>
-                          </div>
+                          {canEditInventory ? (
+                            <div style={{ display: 'flex', gap: '0.4rem', justifyContent: 'center', flexWrap: 'wrap' }}>
+                              <button
+                                onClick={() => handleOpenStockAdjust(p)}
+                                className="outline-btn"
+                                style={{ padding: '0.25rem 0.5rem', fontSize: '0.7rem' }}
+                              >
+                                Adjust Stock
+                              </button>
+                              <button
+                                onClick={() => handleOpenEdit(p)}
+                                className="outline-btn"
+                                style={{ padding: '0.25rem 0.5rem', fontSize: '0.7rem', borderColor: 'var(--gold-primary)', color: 'var(--gold-primary)', display: 'inline-flex', alignItems: 'center', gap: '0.2rem' }}
+                              >
+                                <Edit size={11} /> Edit
+                              </button>
+                              <button
+                                onClick={() => setDeleteTargetProd(p)}
+                                className="outline-btn"
+                                style={{ padding: '0.25rem 0.5rem', fontSize: '0.7rem', borderColor: 'rgba(231, 76, 60, 0.45)', color: 'var(--accent-red)', display: 'inline-flex', alignItems: 'center', gap: '0.2rem' }}
+                              >
+                                <Trash2 size={11} /> Delete
+                              </button>
+                            </div>
+                          ) : (
+                            <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>View Only</span>
+                          )}
                         </td>
                       </tr>
                     );
@@ -317,17 +476,17 @@ const Inventory = () => {
 
 
       {/* ════════════════════════════════════════════════════════════════════
-         PANE 2: SERVICE CONSUMPTION AUDIT LOG HISTORY (AUTOMATED DEDUCTIONS)
+         PANE 2: INVENTORY MOVEMENTS & SERVICE CONSUMPTION AUDIT TRAIL
          ════════════════════════════════════════════════════════════════════ */}
       {activePane === 'audit' && (
         <div className="glass-card">
           <div className="flex-between-responsive" style={{ marginBottom: '1.25rem' }}>
             <div>
               <h3 style={{ fontSize: '1.1rem', color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                <History size={18} style={{ color: 'var(--gold-primary)' }} /> Service Consumption Audit Trail
+                <History size={18} style={{ color: 'var(--gold-primary)' }} /> Inventory Movement & Consumption Ledger
               </h3>
               <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                Automated inventory deductions triggered ONLY upon service completion (Appointment status: Completed).
+                Complete ledger of manual stock adjustments, purchases, retail sales, refunds, and service completions.
               </p>
             </div>
           </div>
@@ -335,8 +494,74 @@ const Inventory = () => {
           <DataGridHeader
             searchTerm={searchTerm}
             onSearchChange={setSearchTerm}
-            searchPlaceholder="Search product, service, customer, staff..."
+            searchPlaceholder="Search product, SKU, reason, service, staff..."
           />
+
+          <h4 style={{ fontSize: '0.9rem', color: 'var(--text-primary)', marginBottom: '0.75rem' }}>
+            Stock Movement Ledger ({filteredMovementLogs.length})
+          </h4>
+          {filteredMovementLogs.length === 0 ? (
+            <div style={{ marginBottom: '1.5rem' }}>
+              <EmptyState
+                icon={History}
+                title="No Stock Movements Logged Yet"
+                description="Manual stock increases/decreases, POS retail sales, and refunds are recorded here automatically."
+              />
+            </div>
+          ) : (
+            <div className="table-responsive" style={{ marginBottom: '2rem' }}>
+              <table className="premium-table">
+                <thead>
+                  <tr>
+                    <th>Date & Time</th>
+                    <th>Product & SKU</th>
+                    <th>Type</th>
+                    <th>Change</th>
+                    <th>Stock Level</th>
+                    <th>Reason</th>
+                    <th>Updated By</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredMovementLogs.map(m => {
+                    const isPositive = Number(m.changeQuantity) > 0;
+                    const prodName = m.productName || m.productId?.name || 'Product';
+                    const prodSkuText = m.sku || m.productId?.sku || '';
+                    return (
+                      <tr key={m._id}>
+                        <td>
+                          <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                            {m.timestamp ? new Date(m.timestamp).toLocaleString() : 'N/A'}
+                          </span>
+                        </td>
+                        <td>
+                          <strong style={{ color: 'var(--text-primary)' }}>{prodName}</strong>
+                          {prodSkuText && <div className="gcal-tag" style={{ display: 'inline-block', marginLeft: '0.4rem' }}>{prodSkuText}</div>}
+                        </td>
+                        <td>
+                          <span className="gcal-tag">{m.type}</span>
+                        </td>
+                        <td>
+                          <strong style={{ color: isPositive ? 'var(--accent-green)' : 'var(--accent-red)' }}>
+                            {isPositive ? `+${m.changeQuantity}` : m.changeQuantity}
+                          </strong>
+                        </td>
+                        <td style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                          {m.previousQuantity} → <strong style={{ color: 'var(--text-primary)' }}>{m.newQuantity}</strong>
+                        </td>
+                        <td style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>{m.reason || 'Adjustment'}</td>
+                        <td style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>{m.userName || 'System'}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          <h4 style={{ fontSize: '0.9rem', color: 'var(--text-primary)', marginBottom: '0.75rem' }}>
+            Service Consumption Audit Trail ({filteredAuditLogs.length})
+          </h4>
 
           {filteredAuditLogs.length === 0 ? (
             <EmptyState
@@ -457,6 +682,11 @@ const Inventory = () => {
               <button onClick={() => { setShowProdModal(false); setEditingProduct(null); }} style={{ background: 'transparent', border: 'none', color: 'var(--text-primary)' }}><X size={18} /></button>
             </div>
             <form onSubmit={handleProductSubmit}>
+              {prodFormError && (
+                <div style={{ marginBottom: '1rem', padding: '0.65rem 0.85rem', borderRadius: '8px', background: 'rgba(231, 76, 60, 0.12)', border: '1px solid rgba(231, 76, 60, 0.35)', color: 'var(--accent-red)', fontSize: '0.8rem' }}>
+                  {prodFormError}
+                </div>
+              )}
               <div className="form-group">
                 <label>Product Name *</label>
                 <input type="text" required placeholder="L'Oreal Hair Color Shade #5" className="form-control" value={prodName} onChange={(e) => setProdName(e.target.value)} />
@@ -491,26 +721,26 @@ const Inventory = () => {
               <div className="grid-3-cols">
                 <div className="form-group">
                   <label>Current Stock</label>
-                  <input type="number" required className="form-control" value={prodQty} onChange={(e) => setProdQty(e.target.value)} />
+                  <input type="number" required min="0" step="1" className="form-control" value={prodQty} onChange={(e) => setProdQty(e.target.value)} />
                 </div>
                 <div className="form-group">
                   <label>Min Stock Level</label>
-                  <input type="number" className="form-control" value={prodMinStock} onChange={(e) => setProdMinStock(e.target.value)} />
+                  <input type="number" min="0" step="1" className="form-control" value={prodMinStock} onChange={(e) => setProdMinStock(e.target.value)} />
                 </div>
                 <div className="form-group">
                   <label>Reorder Alert Level</label>
-                  <input type="number" className="form-control" value={prodReorderLevel} onChange={(e) => setProdReorderLevel(e.target.value)} />
+                  <input type="number" min="0" step="1" className="form-control" value={prodReorderLevel} onChange={(e) => setProdReorderLevel(e.target.value)} />
                 </div>
               </div>
 
               <div className="grid-3-cols">
                 <div className="form-group">
                   <label>Buy Price (₹) *</label>
-                  <input type="number" required placeholder="400" className="form-control" value={prodBuyPrice} onChange={(e) => setProdBuyPrice(e.target.value)} />
+                  <input type="number" required min="0" step="0.01" placeholder="400" className="form-control" value={prodBuyPrice} onChange={(e) => setProdBuyPrice(e.target.value)} />
                 </div>
                 <div className="form-group">
                   <label>Retail Price (₹) *</label>
-                  <input type="number" required placeholder="750" className="form-control" value={prodSellPrice} onChange={(e) => setProdSellPrice(e.target.value)} />
+                  <input type="number" required min="0" step="0.01" placeholder="750" className="form-control" value={prodSellPrice} onChange={(e) => setProdSellPrice(e.target.value)} />
                 </div>
                 <div className="form-group">
                   <label>Expiry Date</label>
@@ -526,8 +756,8 @@ const Inventory = () => {
                 </select>
               </div>
 
-              <button type="submit" className="gold-btn" style={{ width: '100%', justifyContent: 'center' }}>
-                {editingProduct ? 'Update Product SKU' : 'Save Product SKU'}
+              <button type="submit" disabled={isSubmittingProduct} className="gold-btn" style={{ width: '100%', justifyContent: 'center', opacity: isSubmittingProduct ? 0.65 : 1 }}>
+                {isSubmittingProduct ? 'Saving...' : (editingProduct ? 'Update Product SKU' : 'Save Product SKU')}
               </button>
             </form>
           </div>
@@ -567,59 +797,141 @@ const Inventory = () => {
 
       {/* Stock Adjust Modal */}
       {showStockAdjustModal && selectedProd && (
-        <div onClick={(e) => { if (e.target === e.currentTarget) setShowStockAdjustModal(false); }} className="modal-backdrop-overlay">
-          <div className="modal-scrollable-content" style={{ maxWidth: '380px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '1.5rem' }}>
-              <h3 style={{ color: 'var(--text-primary)' }}>Stock Roster Adjustment</h3>
-              <button onClick={() => setShowStockAdjustModal(false)} style={{ background: 'transparent', border: 'none', color: 'var(--text-primary)' }}><X size={18} /></button>
+        <div onClick={(e) => { if (e.target === e.currentTarget && !isAdjustingStock) setShowStockAdjustModal(false); }} className="modal-backdrop-overlay">
+          <div className="modal-scrollable-content" style={{ maxWidth: '420px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '1.25rem' }}>
+              <h3 style={{ color: 'var(--text-primary)' }}>Adjust Stock Level</h3>
+              <button disabled={isAdjustingStock} onClick={() => setShowStockAdjustModal(false)} style={{ background: 'transparent', border: 'none', color: 'var(--text-primary)' }}><X size={18} /></button>
             </div>
-            <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginBottom: '1.25rem' }}>
+            <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', marginBottom: '1rem', padding: '0.75rem', borderRadius: '8px', background: 'rgba(255,255,255,0.03)', border: '1px solid var(--border-light)' }}>
               <p><strong>Item:</strong> {selectedProd.name}</p>
               <p><strong>SKU:</strong> {selectedProd.sku}</p>
-              <p><strong>Current Stock:</strong> {selectedProd.quantity} {selectedProd.unit || 'units'}</p>
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '0.5rem', paddingTop: '0.5rem', borderTop: '1px solid var(--border-light)' }}>
+                <span><strong>Current Stock:</strong> {currentSelectedStock} {selectedProd.unit || 'units'}</span>
+                <span>
+                  <strong>Updated Stock:</strong>{' '}
+                  <strong style={{ color: previewUpdatedStock < 0 ? 'var(--accent-red)' : 'var(--gold-primary)' }}>
+                    {previewUpdatedStock} {selectedProd.unit || 'units'}
+                  </strong>
+                </span>
+              </div>
             </div>
             <form onSubmit={handleStockAdjustSubmit}>
+              {adjustError && (
+                <div style={{ marginBottom: '0.85rem', padding: '0.6rem 0.75rem', borderRadius: '6px', background: 'rgba(231, 76, 60, 0.12)', border: '1px solid rgba(231, 76, 60, 0.35)', color: 'var(--accent-red)', fontSize: '0.78rem' }}>
+                  {adjustError}
+                </div>
+              )}
               <div className="form-group">
-                <label>Adjustment Action</label>
+                <label>Adjustment Direction</label>
                 <div className="grid-2-cols">
                   <button
                     type="button"
-                    onClick={() => setAdjustAction('in')}
+                    onClick={() => handleAdjustActionChange('in')}
                     style={{
                       background: adjustAction === 'in' ? 'var(--gold-primary)' : 'rgba(255,255,255,0.03)',
-                      color: adjustAction === 'in' ? '#000' : '#aaa',
+                      color: adjustAction === 'in' ? '#000' : 'var(--text-secondary)',
                       border: '1px solid var(--border-light)',
-                      borderRadius: '4px',
-                      padding: '0.5rem',
-                      fontSize: '0.75rem',
+                      borderRadius: '6px',
+                      padding: '0.55rem',
+                      fontSize: '0.78rem',
                       fontWeight: '600'
                     }}
                   >
-                    Stock In (Purchase)
+                    + Increase Stock
                   </button>
                   <button
                     type="button"
-                    onClick={() => setAdjustAction('out')}
+                    onClick={() => handleAdjustActionChange('out')}
                     style={{
                       background: adjustAction === 'out' ? 'var(--accent-red)' : 'rgba(255,255,255,0.03)',
-                      color: adjustAction === 'out' ? '#fff' : '#aaa',
+                      color: adjustAction === 'out' ? '#fff' : 'var(--text-secondary)',
                       border: '1px solid var(--border-light)',
-                      borderRadius: '4px',
-                      padding: '0.5rem',
-                      fontSize: '0.75rem',
+                      borderRadius: '6px',
+                      padding: '0.55rem',
+                      fontSize: '0.78rem',
                       fontWeight: '600'
                     }}
                   >
-                    Stock Out (Usage)
+                    − Decrease Stock
                   </button>
                 </div>
               </div>
               <div className="form-group">
-                <label>Units Quantity ({selectedProd.unit || 'units'})</label>
-                <input type="number" required min="1" className="form-control" value={adjustQty} onChange={(e) => setAdjustQty(e.target.value)} />
+                <label>Reason *</label>
+                <select
+                  className="form-control"
+                  value={adjustReason}
+                  onChange={(e) => setAdjustReason(e.target.value)}
+                >
+                  {ADJUSTMENT_REASONS.map(r => (
+                    <option key={r.value} value={r.value}>{r.label}</option>
+                  ))}
+                </select>
               </div>
-              <button type="submit" className="gold-btn" style={{ width: '100%', justifyContent: 'center' }}>Commit Stock Adjustment</button>
+              <div className="form-group">
+                <label>Adjustment Quantity ({selectedProd.unit || 'units'}) *</label>
+                <input
+                  type="number"
+                  required
+                  min="1"
+                  step="1"
+                  className="form-control"
+                  value={adjustQty}
+                  onChange={(e) => { setAdjustQty(e.target.value); setAdjustError(''); }}
+                />
+              </div>
+              <div className="form-group">
+                <label>Reference Note (Optional)</label>
+                <input
+                  type="text"
+                  placeholder="Invoice/challan ref or damage details..."
+                  className="form-control"
+                  value={adjustNotes}
+                  onChange={(e) => setAdjustNotes(e.target.value)}
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={isAdjustingStock || previewUpdatedStock < 0 || !parsedAdjustQty || parsedAdjustQty <= 0}
+                className="gold-btn"
+                style={{ width: '100%', justifyContent: 'center', opacity: (isAdjustingStock || previewUpdatedStock < 0) ? 0.6 : 1 }}
+              >
+                {isAdjustingStock ? 'Updating Stock...' : 'Confirm Stock Adjustment'}
+              </button>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete / Archive Confirmation Modal */}
+      {deleteTargetProd && (
+        <div onClick={(e) => { if (e.target === e.currentTarget && !isDeletingProd) setDeleteTargetProd(null); }} className="modal-backdrop-overlay">
+          <div className="modal-scrollable-content" style={{ maxWidth: '420px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '1rem' }}>
+              <h3 style={{ color: 'var(--text-primary)' }}>Delete Product</h3>
+              <button disabled={isDeletingProd} onClick={() => setDeleteTargetProd(null)} style={{ background: 'transparent', border: 'none', color: 'var(--text-primary)' }}><X size={18} /></button>
+            </div>
+            <p style={{ fontSize: '0.86rem', color: 'var(--text-secondary)', lineHeight: 1.5, marginBottom: '1rem' }}>
+              Are you sure you want to remove <strong style={{ color: 'var(--text-primary)' }}>{deleteTargetProd.name}</strong> ({deleteTargetProd.sku})?
+            </p>
+            <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', padding: '0.75rem', borderRadius: '8px', background: 'rgba(255,255,255,0.03)', border: '1px solid var(--border-light)', marginBottom: '1.25rem' }}>
+              If this product has existing invoice sales, stock movement logs, or service consumption history, it will be safely <strong>archived</strong> instead of permanently deleted so historical financial and stock reports stay intact.
+            </div>
+            <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'flex-end' }}>
+              <button type="button" disabled={isDeletingProd} onClick={() => setDeleteTargetProd(null)} className="outline-btn">
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingProd}
+                onClick={handleConfirmDeleteProduct}
+                className="gold-btn"
+                style={{ background: 'var(--accent-red)', color: '#fff', borderColor: 'var(--accent-red)' }}
+              >
+                {isDeletingProd ? 'Removing...' : 'Confirm Delete'}
+              </button>
+            </div>
           </div>
         </div>
       )}

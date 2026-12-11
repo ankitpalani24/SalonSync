@@ -283,7 +283,8 @@ export const AppProvider = ({ children }) => {
           ['attendance', 'sf_attendance', PERMISSIONS.STAFF_VIEW],
           ['commissions', 'sf_commissions', PERMISSIONS.STAFF_VIEW],
           ['salons', 'sf_salons', null],
-          ['inventory-consumptions', 'sf_inventory_consumptions', PERMISSIONS.INVENTORY_VIEW]
+          ['inventory-consumptions', 'sf_inventory_consumptions', PERMISSIONS.INVENTORY_VIEW, 'inventoryConsumptions'],
+          ['inventory/movements', 'sf_inventory_movements', PERMISSIONS.INVENTORY_VIEW, 'inventoryMovements']
         ].filter(([, , reqPerm]) => roleCanAccess(userRole, reqPerm));
 
         const results = await Promise.allSettled(
@@ -302,9 +303,9 @@ export const AppProvider = ({ children }) => {
 
         const updates = {};
         results.forEach((res, index) => {
-          const [epKey, storageKey] = endpointKeys[index];
+          const [epKey, storageKey, , stateKey] = endpointKeys[index];
           if (res.status === 'fulfilled' && res.value?.body?.success && Array.isArray(res.value.body.data)) {
-            updates[epKey] = res.value.body.data;
+            updates[stateKey || epKey] = res.value.body.data;
             localStorage.setItem(storageKey, JSON.stringify(res.value.body.data));
           }
         });
@@ -969,16 +970,30 @@ export const AppProvider = ({ children }) => {
   const addProduct = async (prod) => {
     try {
       const token = localStorage.getItem('token');
+      if (!token) {
+        addToast('Your session is missing. Please log in again.', 'error');
+        return null;
+      }
+      const payload = {
+        ...prod,
+        branchId: prod.branchId || currentBranch?._id || currentUser?.branchId || undefined
+      };
       const res = await fetch(`${API_URL}/products`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${token}`
         },
-        body: JSON.stringify(prod)
+        body: JSON.stringify(payload)
       });
-      const data = await res.json();
-      if (res.ok && data.success) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success && data.data) {
+        setDb(prev => {
+          const existing = prev.products || [];
+          const nextProducts = [data.data, ...existing.filter(p => String(p._id) !== String(data.data._id))];
+          localStorage.setItem('sf_products', JSON.stringify(nextProducts));
+          return { ...prev, products: nextProducts };
+        });
         await syncBackendData(token);
         addToast('Product added successfully!', 'success');
         return data.data;
@@ -992,12 +1007,19 @@ export const AppProvider = ({ children }) => {
     }
   };
 
-  const updateProductQuantity = async (productId, delta, reason = 'Manual inventory adjustment') => {
+  const updateProductQuantity = async (productId, delta, reason = 'Manual inventory adjustment', movementType = null) => {
     try {
       const token = localStorage.getItem('token');
-      if (!token) return null;
+      if (!token) {
+        addToast('Your session is missing. Please log in again.', 'error');
+        return null;
+      }
       const numDelta = Number(delta);
-      if (isNaN(numDelta) || numDelta === 0) return null;
+      if (isNaN(numDelta) || !isFinite(numDelta) || numDelta === 0) {
+        addToast('Please enter a valid non-zero adjustment quantity.', 'error');
+        return null;
+      }
+      const resolvedType = movementType || (numDelta > 0 ? 'PURCHASE' : 'ADJUSTMENT');
       const res = await fetch(`${API_URL}/products/${productId}/adjust-stock`, {
         method: 'POST',
         headers: {
@@ -1007,12 +1029,26 @@ export const AppProvider = ({ children }) => {
         },
         body: JSON.stringify({
           delta: numDelta,
-          reason,
-          type: numDelta > 0 ? 'PURCHASE' : 'ADJUSTMENT'
+          reason: String(reason || '').trim() || 'Manual inventory adjustment',
+          type: resolvedType
         })
       });
-      const data = await res.json();
-      if (res.ok && data.success) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success && data.data) {
+        setDb(prev => {
+          const nextProducts = (prev.products || []).map(p =>
+            String(p._id) === String(data.data._id) ? { ...p, ...data.data } : p
+          );
+          localStorage.setItem('sf_products', JSON.stringify(nextProducts));
+          const nextMovements = data.movement
+            ? [data.movement, ...(prev.inventoryMovements || [])]
+            : (prev.inventoryMovements || []);
+          return {
+            ...prev,
+            products: nextProducts,
+            inventoryMovements: nextMovements
+          };
+        });
         await syncBackendData(token);
         addToast('Inventory stock updated.', 'success');
         return data.data;
@@ -1136,6 +1172,10 @@ export const AppProvider = ({ children }) => {
   const updateProduct = async (productId, updatedFields) => {
     try {
       const token = localStorage.getItem('token');
+      if (!token) {
+        addToast('Your session is missing. Please log in again.', 'error');
+        return null;
+      }
       const res = await fetch(`${API_URL}/products/${productId}`, {
         method: 'PUT',
         headers: {
@@ -1144,8 +1184,15 @@ export const AppProvider = ({ children }) => {
         },
         body: JSON.stringify(updatedFields)
       });
-      const data = await res.json();
-      if (res.ok && data.success) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success && data.data) {
+        setDb(prev => {
+          const nextProducts = (prev.products || []).map(p =>
+            String(p._id) === String(data.data._id) ? data.data : p
+          );
+          localStorage.setItem('sf_products', JSON.stringify(nextProducts));
+          return { ...prev, products: nextProducts };
+        });
         await syncBackendData(token);
         addToast('Product updated.', 'success');
         return data.data;
@@ -2674,17 +2721,31 @@ export const AppProvider = ({ children }) => {
   const deleteProduct = async (id) => {
     try {
       const token = localStorage.getItem('token');
+      if (!token) {
+        addToast('Your session is missing. Please log in again.', 'error');
+        return null;
+      }
       const res = await fetch(`${API_URL}/products/${id}`, {
         method: 'DELETE',
         headers: { 'Authorization': `Bearer ${token}` }
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        setDb(prev => {
+          const nextProducts = (prev.products || []).filter(p => String(p._id) !== String(id));
+          localStorage.setItem('sf_products', JSON.stringify(nextProducts));
+          return { ...prev, products: nextProducts };
+        });
         await syncBackendData(token);
-        addToast('Product deleted successfully!', 'info');
+        addToast(data.message || (data.archived ? 'Product safely archived.' : 'Product deleted successfully!'), 'info');
+        return data;
       }
+      addToast(data.message || 'Failed to delete product.', 'error');
+      return null;
     } catch (err) {
       console.error('Error deleting product:', err);
+      addToast('Network error while deleting product.', 'error');
+      return null;
     }
   };
 

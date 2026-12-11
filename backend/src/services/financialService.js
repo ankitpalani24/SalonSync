@@ -81,6 +81,215 @@ const buildDateFilter = (fieldName, startDate, endDate) => {
   return { [fieldName]: filter };
 };
 
+const getBusinessTimezone = () => process.env.SALON_TIMEZONE || 'Asia/Kolkata';
+
+const getTimeZoneParts = (date, timeZone = getBusinessTimezone()) => {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23'
+  }).formatToParts(date);
+  const map = Object.fromEntries(parts.map(p => [p.type, p.value]));
+  const year = Number(map.year);
+  const month = Number(map.month);
+  const day = Number(map.day);
+  const hour = Number(map.hour);
+  const minute = Number(map.minute);
+  const second = Number(map.second);
+  return {
+    year,
+    month,
+    day,
+    hour,
+    minute,
+    second,
+    dateStr: `${map.year}-${map.month}-${map.day}`,
+    minutes: hour * 60 + minute
+  };
+};
+
+const toTimeZoneBoundaryUtc = (year, month1Based, day, endOfDay = false, timeZone = getBusinessTimezone()) => {
+  const targetUtcWallMs = Date.UTC(
+    year,
+    month1Based - 1,
+    day,
+    endOfDay ? 23 : 0,
+    endOfDay ? 59 : 0,
+    endOfDay ? 59 : 0,
+    endOfDay ? 999 : 0
+  );
+  const probe = new Date(targetUtcWallMs);
+  const p = getTimeZoneParts(probe, timeZone);
+  const tzWallAsUtcMs = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second, endOfDay ? 999 : 0);
+  const offsetMs = tzWallAsUtcMs - probe.getTime();
+  return new Date(targetUtcWallMs - offsetMs);
+};
+
+const formatCalendarYmd = (year, month1Based, day) => {
+  return `${String(year).padStart(4, '0')}-${String(month1Based).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+};
+
+const shiftCalendarYmd = (dateStr, deltaDays) => {
+  const [y, m, d] = String(dateStr).split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays, 12, 0, 0));
+  return dt.toISOString().slice(0, 10);
+};
+
+const getAppointmentCalendarDateStr = (dateInput, timeZone = getBusinessTimezone()) => {
+  if (!dateInput) return null;
+  if (typeof dateInput === 'string') {
+    const trimmed = dateInput.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+    if (/^\d{4}-\d{2}-\d{2}T00:00:00(\.000)?Z?$/i.test(trimmed)) return trimmed.slice(0, 10);
+  }
+  const d = new Date(dateInput);
+  if (isNaN(d.getTime())) return null;
+  if (d.toISOString().endsWith('T00:00:00.000Z')) {
+    return d.toISOString().slice(0, 10);
+  }
+  return getTimeZoneParts(d, timeZone).dateStr;
+};
+
+const parseTimeMinutes = (timeStr) => {
+  if (!timeStr || typeof timeStr !== 'string') return null;
+  const trimmed = timeStr.trim();
+  const match24 = trimmed.match(/^([01]?\d|2[0-3]):([0-5]\d)$/);
+  if (match24) {
+    return Number(match24[1]) * 60 + Number(match24[2]);
+  }
+  const match12 = trimmed.match(/^(\d{1,2}):([0-5]\d)\s*(AM|PM)$/i);
+  if (match12) {
+    let h = Number(match12[1]);
+    const m = Number(match12[2]);
+    const mer = match12[3].toUpperCase();
+    if (mer === 'PM' && h < 12) h += 12;
+    if (mer === 'AM' && h === 12) h = 0;
+    return h * 60 + m;
+  }
+  return null;
+};
+
+const getBusinessDateBounds = (horizon = 'month', customStart = null, customEnd = null, timeZone = getBusinessTimezone()) => {
+  if (customStart || customEnd) {
+    const startStr = customStart ? getAppointmentCalendarDateStr(customStart, timeZone) : null;
+    const endStr = customEnd ? getAppointmentCalendarDateStr(customEnd, timeZone) : null;
+    const startDate = customStart
+      ? (() => {
+          if (startStr) {
+            const [y, m, d] = startStr.split('-').map(Number);
+            return toTimeZoneBoundaryUtc(y, m, d, false, timeZone);
+          }
+          const d = new Date(customStart);
+          d.setHours(0, 0, 0, 0);
+          return d;
+        })()
+      : new Date(0);
+    const endDate = customEnd
+      ? (() => {
+          if (endStr) {
+            const [y, m, d] = endStr.split('-').map(Number);
+            return toTimeZoneBoundaryUtc(y, m, d, true, timeZone);
+          }
+          const d = new Date(customEnd);
+          d.setHours(23, 59, 59, 999);
+          return d;
+        })()
+      : new Date();
+    return {
+      startDate,
+      endDate,
+      startDateStr: startStr || '1970-01-01',
+      endDateStr: endStr || getTimeZoneParts(endDate, timeZone).dateStr
+    };
+  }
+
+  const nowParts = getTimeZoneParts(new Date(), timeZone);
+  const normalized = (horizon || 'month').toLowerCase().replace(/[\s-]/g, '_');
+
+  if (normalized === 'today') {
+    const startDate = toTimeZoneBoundaryUtc(nowParts.year, nowParts.month, nowParts.day, false, timeZone);
+    const endDate = toTimeZoneBoundaryUtc(nowParts.year, nowParts.month, nowParts.day, true, timeZone);
+    return { startDate, endDate, startDateStr: nowParts.dateStr, endDateStr: nowParts.dateStr };
+  }
+
+  if (normalized === 'yesterday') {
+    const ymd = shiftCalendarYmd(nowParts.dateStr, -1);
+    const [y, m, d] = ymd.split('-').map(Number);
+    return {
+      startDate: toTimeZoneBoundaryUtc(y, m, d, false, timeZone),
+      endDate: toTimeZoneBoundaryUtc(y, m, d, true, timeZone),
+      startDateStr: ymd,
+      endDateStr: ymd
+    };
+  }
+
+  if (normalized === 'week' || normalized === 'this_week' || normalized === 'weekly') {
+    const startYmd = shiftCalendarYmd(nowParts.dateStr, -6);
+    const [sy, sm, sd] = startYmd.split('-').map(Number);
+    return {
+      startDate: toTimeZoneBoundaryUtc(sy, sm, sd, false, timeZone),
+      endDate: toTimeZoneBoundaryUtc(nowParts.year, nowParts.month, nowParts.day, true, timeZone),
+      startDateStr: startYmd,
+      endDateStr: nowParts.dateStr
+    };
+  }
+
+  if (normalized === 'last_month') {
+    const lmDate = new Date(Date.UTC(nowParts.year, nowParts.month - 2, 1, 12, 0, 0));
+    const y = lmDate.getUTCFullYear();
+    const m = lmDate.getUTCMonth() + 1;
+    const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    return {
+      startDate: toTimeZoneBoundaryUtc(y, m, 1, false, timeZone),
+      endDate: toTimeZoneBoundaryUtc(y, m, lastDay, true, timeZone),
+      startDateStr: formatCalendarYmd(y, m, 1),
+      endDateStr: formatCalendarYmd(y, m, lastDay)
+    };
+  }
+
+  if (normalized === 'year' || normalized === 'this_year' || normalized === 'yearly') {
+    return {
+      startDate: toTimeZoneBoundaryUtc(nowParts.year, 1, 1, false, timeZone),
+      endDate: toTimeZoneBoundaryUtc(nowParts.year, 12, 31, true, timeZone),
+      startDateStr: formatCalendarYmd(nowParts.year, 1, 1),
+      endDateStr: formatCalendarYmd(nowParts.year, 12, 31)
+    };
+  }
+
+  if (normalized === 'all') {
+    return { startDate: null, endDate: null, startDateStr: null, endDateStr: null };
+  }
+
+  // 'month' / 'this_month' / fallback
+  const lastDay = new Date(Date.UTC(nowParts.year, nowParts.month, 0)).getUTCDate();
+  return {
+    startDate: toTimeZoneBoundaryUtc(nowParts.year, nowParts.month, 1, false, timeZone),
+    endDate: toTimeZoneBoundaryUtc(nowParts.year, nowParts.month, lastDay, true, timeZone),
+    startDateStr: formatCalendarYmd(nowParts.year, nowParts.month, 1),
+    endDateStr: formatCalendarYmd(nowParts.year, nowParts.month, lastDay)
+  };
+};
+
+const normalizeStatus = (status) => String(status || '').trim().toLowerCase();
+const isCancelledAppt = (a) => normalizeStatus(a?.status) === 'cancelled';
+const isCompletedAppt = (a) => normalizeStatus(a?.status) === 'completed';
+
+const filterAppointmentsByDateWindow = (appts, startDateStr, endDateStr, timeZone = getBusinessTimezone()) => {
+  if (!startDateStr && !endDateStr) return appts;
+  return appts.filter(a => {
+    const dStr = getAppointmentCalendarDateStr(a.date || a.createdAt, timeZone);
+    if (!dStr) return false;
+    if (startDateStr && dStr < startDateStr) return false;
+    if (endDateStr && dStr > endDateStr) return false;
+    return true;
+  });
+};
+
 /**
  * Authoritative financial calculation service.
  * Computes Gross Revenue, Discounts, Refunds, Net Revenue, Product Costs,
@@ -91,16 +300,34 @@ const getFinancialSummary = async ({
   branchId = null,
   horizon = 'month',
   startDate = null,
-  endDate = null
+  endDate = null,
+  _branchesCount = null
 }) => {
-  const { startDate: boundsStart, endDate: boundsEnd } = getDateRangeBounds(horizon, startDate, endDate);
+  const timeZone = getBusinessTimezone();
+  const { startDate: boundsStart, endDate: boundsEnd, startDateStr, endDateStr } = getBusinessDateBounds(
+    horizon,
+    startDate,
+    endDate,
+    timeZone
+  );
 
   const baseTenantFilter = {};
   if (salonId) baseTenantFilter.salonId = salonId;
 
   const branchTenantFilter = { ...baseTenantFilter };
   if (branchId && mongoose.Types.ObjectId.isValid(branchId)) {
-    branchTenantFilter.branchId = branchId;
+    const bCount = _branchesCount !== null
+      ? _branchesCount
+      : (salonId ? await models.Branch.countDocuments(baseTenantFilter) : 2);
+    if (bCount <= 1) {
+      branchTenantFilter.$or = [
+        { branchId },
+        { branchId: { $exists: false } },
+        { branchId: null }
+      ];
+    } else {
+      branchTenantFilter.branchId = branchId;
+    }
   }
 
   // Date filters
@@ -116,12 +343,11 @@ const getFinancialSummary = async ({
     ? buildDateFilter('date', boundsStart, boundsEnd)
     : {};
 
-  const apptDateFilter = boundsStart || boundsEnd
-    ? buildDateFilter('date', boundsStart, boundsEnd)
-    : {};
-
-  const custDateFilter = boundsStart || boundsEnd
-    ? buildDateFilter('createdAt', boundsStart, boundsEnd)
+  // Widen appointment DB window by +/- 24h to cover UTC-midnight stored calendar dates, then match canonical date strings
+  const paddedApptStart = boundsStart ? new Date(boundsStart.getTime() - 24 * 60 * 60 * 1000) : null;
+  const paddedApptEnd = boundsEnd ? new Date(boundsEnd.getTime() + 24 * 60 * 60 * 1000) : null;
+  const apptDateFilter = paddedApptStart || paddedApptEnd
+    ? buildDateFilter('date', paddedApptStart, paddedApptEnd)
     : {};
 
   // Parallel database retrieval
@@ -133,7 +359,7 @@ const getFinancialSummary = async ({
     products,
     staff,
     branches,
-    appointments,
+    rawAppointments,
     customers
   ] = await Promise.all([
     models.Invoice.find({ ...branchTenantFilter, ...invoiceDateFilter }).lean(),
@@ -146,6 +372,8 @@ const getFinancialSummary = async ({
     models.Appointment.find({ ...branchTenantFilter, ...apptDateFilter }).lean(),
     models.Customer.find(baseTenantFilter).lean()
   ]);
+
+  const appointments = filterAppointmentsByDateWindow(rawAppointments, startDateStr, endDateStr, timeZone);
 
   // 1. REVENUE CALCULATIONS
   let grossRevenue = 0;
@@ -403,14 +631,16 @@ const getFinancialSummary = async ({
   branchProfitability.forEach((b, idx) => { b.rank = idx + 1; });
 
   // 10. COUNTS & SUMMARY METRICS
-  const activeAppointments = appointments.filter(a => ['Scheduled', 'Confirmed', 'In Progress'].includes(a.status));
-  const completedAppointments = appointments.filter(a => a.status === 'Completed');
-  const cancelledAppointments = appointments.filter(a => a.status === 'Cancelled');
+  const activeAppointments = appointments.filter(a => !isCancelledAppt(a) && !isCompletedAppt(a));
+  const completedAppointments = appointments.filter(a => isCompletedAppt(a));
+  const cancelledAppointments = appointments.filter(a => isCancelledAppt(a));
+  const validAppointments = appointments.filter(a => !isCancelledAppt(a));
   const counts = {
     invoiceCount: invoices.length,
     paidInvoiceCount,
     expenseCount: expenses.length,
-    appointmentCount: activeAppointments.length,
+    appointmentCount: validAppointments.length,
+    pendingAppointmentCount: activeAppointments.length,
     completedAppointmentCount: completedAppointments.length,
     cancelledAppointmentCount: cancelledAppointments.length,
     totalAppointmentCount: appointments.length,
@@ -456,31 +686,45 @@ const getFinancialSummary = async ({
  * Retrieves historical trend charts (6-month trends, weekly appointment trends, customer growth)
  * calculated from live database records.
  */
-const getHistoricalTrends = async ({ salonId, branchId = null }) => {
-  const baseFilter = {};
-  if (salonId) baseFilter.salonId = salonId;
+const getHistoricalTrends = async ({ salonId, branchId = null, _branchesCount = null }) => {
+  const timeZone = getBusinessTimezone();
+  const nowParts = getTimeZoneParts(new Date(), timeZone);
+  const baseTenantFilter = salonId ? { salonId } : {};
+
+  const baseFilter = { ...baseTenantFilter };
   if (branchId && mongoose.Types.ObjectId.isValid(branchId)) {
-    baseFilter.branchId = branchId;
+    const branchesCount = _branchesCount !== null
+      ? _branchesCount
+      : (salonId ? await models.Branch.countDocuments(baseTenantFilter) : 2);
+    if (branchesCount <= 1) {
+      baseFilter.$or = [
+        { branchId },
+        { branchId: { $exists: false } },
+        { branchId: null }
+      ];
+    } else {
+      baseFilter.branchId = branchId;
+    }
   }
 
-  const now = new Date();
   const months = [];
   const monthLabels = [];
 
-  // Generate 6 months of historical date bounds (oldest to newest)
+  // Generate 6 months of historical date bounds (oldest to newest) in salon business timezone
   for (let i = 5; i >= 0; i--) {
-    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-    const start = new Date(d.getFullYear(), d.getMonth(), 1, 0, 0, 0, 0);
-    const end = new Date(d.getFullYear(), d.getMonth() + 1, 0, 23, 59, 59, 999);
-    const label = d.toLocaleDateString('en-US', { month: 'short' });
-    months.push({ start, end, label, year: d.getFullYear(), month: d.getMonth() });
+    const refUtc = new Date(Date.UTC(nowParts.year, nowParts.month - 1 - i, 1, 12, 0, 0));
+    const y = refUtc.getUTCFullYear();
+    const m = refUtc.getUTCMonth() + 1;
+    const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    const start = toTimeZoneBoundaryUtc(y, m, 1, false, timeZone);
+    const end = toTimeZoneBoundaryUtc(y, m, lastDay, true, timeZone);
+    const label = refUtc.toLocaleDateString('en-US', { month: 'short', timeZone: 'UTC' });
+    months.push({ start, end, label, year: y, month: m - 1 });
     monthLabels.push(label);
   }
 
   const oldestStart = months[0].start;
   const latestEnd = months[months.length - 1].end;
-
-  const baseTenantFilter = salonId ? { salonId } : {};
 
   // Parallel database retrieval bounded to date horizon and tenant
   const [
@@ -496,7 +740,13 @@ const getHistoricalTrends = async ({ salonId, branchId = null }) => {
     models.Invoice.find({ ...baseFilter, createdAt: { $gte: oldestStart, $lte: latestEnd } }).lean(),
     models.Expense.find({ ...baseFilter, date: { $gte: oldestStart, $lte: latestEnd } }).lean(),
     models.Commission.find({ ...baseFilter, date: { $gte: oldestStart, $lte: latestEnd } }).lean(),
-    models.Appointment.find({ ...baseFilter, date: { $gte: oldestStart, $lte: latestEnd } }).lean(),
+    models.Appointment.find({
+      ...baseFilter,
+      date: {
+        $gte: new Date(oldestStart.getTime() - 24 * 60 * 60 * 1000),
+        $lte: new Date(latestEnd.getTime() + 24 * 60 * 60 * 1000)
+      }
+    }).lean(),
     models.Customer.find(baseTenantFilter).select('_id createdAt').lean(),
     models.Service.find(baseTenantFilter).select('_id name price materialCost').lean(),
     models.Product.find(baseTenantFilter).select('_id name purchasePrice sellingPrice').lean(),
@@ -623,12 +873,12 @@ const getHistoricalTrends = async ({ salonId, branchId = null }) => {
   const targetDayOrder = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
   appointments.forEach(a => {
-    if (a.status !== 'Cancelled') {
-      const rawDate = a.date || a.createdAt;
-      if (rawDate) {
-        const d = new Date(rawDate);
-        if (!isNaN(d.getTime())) {
-          const dayName = daysOfWeek[d.getDay()];
+    if (!isCancelledAppt(a)) {
+      const dStr = getAppointmentCalendarDateStr(a.date || a.createdAt, timeZone);
+      if (dStr) {
+        const dMid = new Date(`${dStr}T12:00:00.000Z`);
+        if (!isNaN(dMid.getTime())) {
+          const dayName = daysOfWeek[dMid.getUTCDay()];
           if (dayApptCounts[dayName] !== undefined) {
             dayApptCounts[dayName] += 1;
           }
@@ -704,24 +954,40 @@ const getHistoricalTrends = async ({ salonId, branchId = null }) => {
  * Computes live dashboard stats for both Today and Current Month in a single call.
  */
 const getDashboardStats = async ({ salonId, branchId = null }) => {
+  const timeZone = getBusinessTimezone();
+  const nowParts = getTimeZoneParts(new Date(), timeZone);
+  const customerTenantFilter = salonId ? { salonId } : {};
+
   const baseFilter = {};
   if (salonId) baseFilter.salonId = salonId;
+  let branchesCount = null;
   if (branchId && mongoose.Types.ObjectId.isValid(branchId)) {
-    baseFilter.branchId = branchId;
+    branchesCount = salonId ? await models.Branch.countDocuments(customerTenantFilter) : 2;
+    if (branchesCount <= 1) {
+      baseFilter.$or = [
+        { branchId },
+        { branchId: { $exists: false } },
+        { branchId: null }
+      ];
+    } else {
+      baseFilter.branchId = branchId;
+    }
   }
 
   const productStockFilter = salonId
     ? {
         salonId,
+        isArchived: { $ne: true },
         ...(branchId && mongoose.Types.ObjectId.isValid(branchId)
           ? { $or: [{ branchId }, { branchId: { $exists: false } }, { branchId: null }] }
           : {})
       }
-    : baseFilter;
+    : { ...baseFilter, isArchived: { $ne: true } };
 
-  const thisMonthBounds = getDateRangeBounds('this_month');
-  const lastMonthBounds = getDateRangeBounds('last_month');
-  const customerTenantFilter = salonId ? { salonId } : {};
+  const thisMonthBounds = getBusinessDateBounds('this_month', null, null, timeZone);
+  const lastMonthBounds = getBusinessDateBounds('last_month', null, null, timeZone);
+  const todayWindowStartUtc = toTimeZoneBoundaryUtc(nowParts.year, nowParts.month, nowParts.day, false, timeZone);
+  const paddedUpcomingApptFloor = new Date(todayWindowStartUtc.getTime() - 24 * 60 * 60 * 1000);
 
   // Parallel retrieval of today/yesterday/monthly summaries, customer acquisition counts, and live counts
   const [
@@ -733,12 +999,13 @@ const getDashboardStats = async ({ salonId, branchId = null }) => {
     activeMembershipsCount,
     newCustomersThisMonth,
     lastMonthNewCustomers,
-    lowStockProducts
+    lowStockProducts,
+    futureCandidateAppointments
   ] = await Promise.all([
-    getFinancialSummary({ salonId, branchId, horizon: 'today' }),
-    getFinancialSummary({ salonId, branchId, horizon: 'yesterday' }),
-    getFinancialSummary({ salonId, branchId, horizon: 'this_month' }),
-    getHistoricalTrends({ salonId, branchId }),
+    getFinancialSummary({ salonId, branchId, horizon: 'today', _branchesCount: branchesCount }),
+    getFinancialSummary({ salonId, branchId, horizon: 'yesterday', _branchesCount: branchesCount }),
+    getFinancialSummary({ salonId, branchId, horizon: 'this_month', _branchesCount: branchesCount }),
+    getHistoricalTrends({ salonId, branchId, _branchesCount: branchesCount }),
     models.Staff.countDocuments({ ...baseFilter, status: { $ne: 'Inactive' } }),
     models.Customer.countDocuments({ ...customerTenantFilter, membershipLevel: { $ne: 'None' } }),
     models.Customer.countDocuments({
@@ -752,8 +1019,33 @@ const getDashboardStats = async ({ salonId, branchId = null }) => {
     models.Product.countDocuments({
       ...productStockFilter,
       $expr: { $lte: ['$quantity', { $ifNull: ['$lowStockThreshold', 5] }] }
-    })
+    }),
+    models.Appointment.find({
+      ...baseFilter,
+      date: { $gte: paddedUpcomingApptFloor },
+      status: { $in: ['Scheduled', 'Confirmed', 'In Progress'] }
+    }).select('_id date time status').lean()
   ]);
+
+  const seenUpcomingIds = new Set();
+  let upcomingAppointmentsCount = 0;
+  futureCandidateAppointments.forEach(a => {
+    const idStr = String(a._id);
+    if (seenUpcomingIds.has(idStr)) return;
+    if (isCancelledAppt(a) || isCompletedAppt(a)) return;
+    const apptDateStr = getAppointmentCalendarDateStr(a.date, timeZone);
+    if (!apptDateStr) return;
+    if (apptDateStr > nowParts.dateStr) {
+      seenUpcomingIds.add(idStr);
+      upcomingAppointmentsCount += 1;
+    } else if (apptDateStr === nowParts.dateStr) {
+      const startMin = parseTimeMinutes(a.time);
+      if (startMin === null || startMin >= nowParts.minutes) {
+        seenUpcomingIds.add(idStr);
+        upcomingAppointmentsCount += 1;
+      }
+    }
+  });
 
   return {
     today: {
@@ -767,10 +1059,13 @@ const getDashboardStats = async ({ salonId, branchId = null }) => {
       productSaleCosts: todaySummary.metrics.productSaleCosts,
       commissions: todaySummary.metrics.staffCommissions,
       profit: todaySummary.metrics.netProfit,
-      appointments: todaySummary.counts.appointmentCount,
+      appointments: todaySummary.counts.pendingAppointmentCount,
+      validAppointments: todaySummary.counts.appointmentCount,
+      pendingAppointments: todaySummary.counts.pendingAppointmentCount,
       completedAppointments: todaySummary.counts.completedAppointmentCount,
       invoices: todaySummary.counts.paidInvoiceCount
     },
+    upcomingAppointments: upcomingAppointmentsCount,
     yesterday: {
       revenue: yesterdaySummary.metrics.netRevenue,
       billedRevenue: yesterdaySummary.metrics.billedRevenue

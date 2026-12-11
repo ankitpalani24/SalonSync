@@ -320,7 +320,7 @@ const Billing = ({ apptForCheckout, clearApptCheckout }) => {
   }, [allSalonInvoices, currentBranch, salonBranches.length]);
   const customers = tenantFilter(db.customers);
   const services = tenantFilter(db.services);
-  const products = tenantFilter(db.products);
+  const products = tenantFilter(db.products).filter(p => !p.isArchived);
   const allSalonStaff = tenantFilter(db.staff);
   const branchStaff = allSalonStaff.filter(s => {
     if (!currentBranch) return true;

@@ -90,8 +90,15 @@ const Appointments = ({ setActivePage, setSelectedApptForCheckout }) => {
     addCustomer, addNotification, addToast, hasPermission, PERMISSIONS
   } = useApp();
 
-  // Collections
-  const appointments = tenantFilter(db.appointments || []);
+  // Collections (scoped cleanly by tenant and active branch to stay consistent with Dashboard)
+  const salonAppointments = tenantFilter(db.appointments || []);
+  const salonBranches = tenantFilter(db.branches || []);
+  const appointments = salonAppointments.filter(a => {
+    if (!currentBranch?._id) return true;
+    const bid = typeof a.branchId === 'object' ? a.branchId?._id : a.branchId;
+    if (!bid) return salonBranches.length <= 1;
+    return String(bid) === String(currentBranch._id);
+  });
   const customers = tenantFilter(db.customers || []);
   const services = tenantFilter(db.services || []);
   const allSalonStaff = tenantFilter(db.staff || []);
@@ -110,7 +117,7 @@ const Appointments = ({ setActivePage, setSelectedApptForCheckout }) => {
   const todayStr = getTodayDateStr();
 
   // View States
-  const [viewType, setViewType] = useState('week'); // Default to week view
+  const [viewType, setViewType] = useState('month'); // Default to month view
   const [currentDate, setCurrentDate] = useState(new Date());
 
   // Search & Filters
