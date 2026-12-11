@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { SkeletonCard, ErrorState } from '../components/UIComponents';
 import {
   TrendingUp, Users, Calendar, AlertTriangle,
   CreditCard, Sparkles, UserPlus, FileText, ArrowUpRight,
@@ -96,7 +97,11 @@ const SectionHeader = ({ icon: Icon, title, action, actionLabel, actionIcon: Act
 // MAIN DASHBOARD COMPONENT
 // ═══════════════════════════════════════════════════════════════════════════════
 const Dashboard = ({ setActivePage }) => {
-  const { currentUser, currentBranch, tenantFilter, db, updateAppointmentStatus, addAppointment, addNotification, addToast, fetchDashboardStats } = useApp();
+  const {
+    currentUser, currentBranch, tenantFilter, db,
+    updateAppointmentStatus, addAppointment, addNotification, addToast,
+    fetchDashboardStats, hasPermission, PERMISSIONS
+  } = useApp();
 
   // Exploration / Client States
   const [activeTab, setActiveTab] = useState('my-desk');
@@ -108,7 +113,21 @@ const Dashboard = ({ setActivePage }) => {
   // Live Backend Stats State
   const [backendStats, setBackendStats] = useState(null);
   const [loadingStats, setLoadingStats] = useState(false);
+  const [statsError, setStatsError] = useState(null);
   const [statsFetchTimestamp, setStatsFetchTimestamp] = useState(Date.now());
+  const lastBranchIdRef = useRef(currentBranch?._id || null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  const canViewDashboardStats = Boolean(
+    currentUser &&
+    !['CLIENT', 'STAFF', 'SUPER_ADMIN'].includes(currentUser.role) &&
+    (typeof hasPermission !== 'function' || hasPermission(PERMISSIONS?.REPORTS_VIEW))
+  );
 
   // Booking Form States
   const [bookingBranchId, setBookingBranchId] = useState('');
@@ -118,23 +137,48 @@ const Dashboard = ({ setActivePage }) => {
   const [bookingLoading, setBookingLoading] = useState(false);
   const [bookingSuccess, setBookingSuccess] = useState('');
 
-  // Fetch live stats on mount or when active branch changes
-  useEffect(() => {
-    let isMounted = true;
-    const loadStats = async () => {
-      if (fetchDashboardStats) {
-        setLoadingStats(true);
-        const data = await fetchDashboardStats(currentBranch?._id || null);
-        if (isMounted && data) {
-          setBackendStats(data);
-          setStatsFetchTimestamp(Date.now());
-        }
-        if (isMounted) setLoadingStats(false);
+  const loadStats = useCallback(async (isRetry = false) => {
+    if (!canViewDashboardStats || !fetchDashboardStats) {
+      if (mountedRef.current) {
+        setLoadingStats(false);
+        setStatsError(null);
       }
-    };
+      return;
+    }
+
+    const nextBranchId = currentBranch?._id || null;
+    if (lastBranchIdRef.current !== nextBranchId) {
+      lastBranchIdRef.current = nextBranchId;
+      if (mountedRef.current) {
+        setBackendStats(null);
+        setStatsError(null);
+      }
+    } else if (isRetry && mountedRef.current) {
+      setStatsError(null);
+    }
+
+    if (mountedRef.current) setLoadingStats(true);
+    const res = await fetchDashboardStats(nextBranchId);
+    if (!mountedRef.current) return;
+
+    if (res && res.__error) {
+      setStatsError(res.message || 'Failed to load dashboard statistics.');
+      setBackendStats(null);
+    } else if (res) {
+      setBackendStats(res);
+      setStatsError(null);
+      setStatsFetchTimestamp(Date.now());
+    } else {
+      setBackendStats(null);
+      setStatsError(null);
+    }
+    setLoadingStats(false);
+  }, [canViewDashboardStats, currentBranch?._id, fetchDashboardStats]);
+
+  // Fetch live stats on mount, refresh, branch switch, or collection updates
+  useEffect(() => {
     loadStats();
-    return () => { isMounted = false; };
-  }, [currentBranch?._id, db.invoices, db.expenses, db.appointments, db.customers, db.products, db.staff]);
+  }, [loadStats, db.invoices, db.expenses, db.appointments, db.customers, db.products, db.staff]);
 
   // Filter entities by tenant (salonId) and active branch
   const salonInvoices = tenantFilter(db.invoices || []);
@@ -143,17 +187,20 @@ const Dashboard = ({ setActivePage }) => {
   const salonCustomers = tenantFilter(db.customers || []);
   const salonProducts = tenantFilter(db.products || []);
   const salonStaff = tenantFilter(db.staff || []);
+  const salonBranches = tenantFilter(db.branches || []);
 
-  // Branch filter helper
-  const matchBranch = (itemBranchId) => {
+  // Branch filter helper: strict branch match when multi-branch, allow shared records without branchId (e.g. products)
+  const matchBranch = (itemBranchId, { allowSharedWithoutBranch = false } = {}) => {
     if (!currentBranch?._id) return true;
-    if (!itemBranchId) return true;
+    if (!itemBranchId) return allowSharedWithoutBranch || salonBranches.length <= 1;
     const a = typeof itemBranchId === 'object' ? itemBranchId?._id : itemBranchId;
     return String(a) === String(currentBranch._id);
   };
   const branchInvoices = salonInvoices.filter(i => matchBranch(i.branchId));
   const branchAppointments = salonAppointments.filter(a => matchBranch(a.branchId));
   const branchExpenses = salonExpenses.filter(e => matchBranch(e.branchId));
+  const branchStaff = salonStaff.filter(s => matchBranch(s.branchId));
+  const branchProducts = salonProducts.filter(p => matchBranch(p.branchId, { allowSharedWithoutBranch: true }));
 
   // Date ranges
   const now = new Date();
@@ -217,31 +264,80 @@ const Dashboard = ({ setActivePage }) => {
     return cost;
   };
 
-  const todayRevenue = backendStats?.todayRevenue !== undefined
-    ? backendStats.todayRevenue
-    : branchInvoices.filter(i => isToday(i.createdAt || i.date) && i.paymentStatus !== 'Refunded').reduce((sum, i) => sum + (Number(i.finalAmount) || 0), 0);
-
-  const monthlyRevenue = backendStats?.monthlyRevenue !== undefined
-    ? backendStats.monthlyRevenue
-    : branchInvoices.filter(i => isThisMonth(i.createdAt || i.date) && i.paymentStatus !== 'Refunded').reduce((sum, i) => sum + (Number(i.finalAmount) || 0), 0);
+  // Helper to match backend net sales revenue formula (item gross - discount; excl. GST) and billed tax
+  const getInvoiceItemGross = (inv) => {
+    let gross = 0;
+    (inv.services || []).forEach(s => { gross += (Number(s.price) || 0) * (Number(s.quantity) || 1); });
+    (inv.products || []).forEach(p => { gross += (Number(p.price) || 0) * (Number(p.quantity) || 1); });
+    return gross;
+  };
+  const getInvoiceNetSales = (inv) => {
+    const itemGross = getInvoiceItemGross(inv);
+    const gross = itemGross || Number(inv.finalAmount) || 0;
+    return Math.max(0, gross - (Number(inv.discount) || 0));
+  };
+  const getInvoiceTaxAmount = (inv) => {
+    const itemGross = getInvoiceItemGross(inv);
+    return itemGross > 0 && Number(inv.tax) > 0 ? Math.round(itemGross * (Number(inv.tax) / 100)) : 0;
+  };
+  const getInvoiceStaffCommission = (inv) => {
+    if (!inv?.staffId) return 0;
+    const sid = typeof inv.staffId === 'object' ? inv.staffId?._id : inv.staffId;
+    const stMember = salonStaff.find(s => String(s._id) === String(sid));
+    const commPct = stMember ? (Number(stMember.commissionPercentage) || 10) : 10;
+    const srvRev = (inv.services || []).reduce((s, i) => s + ((Number(i.price) || 0) * (Number(i.quantity) || 1)), 0);
+    return (srvRev * commPct) / 100;
+  };
 
   const todayInvoices = branchInvoices.filter(i => isToday(i.createdAt || i.date) && i.paymentStatus !== 'Refunded' && i.status !== 'Cancelled');
+  const todayRefundTotal = branchInvoices
+    .filter(i => isToday(i.createdAt || i.date) && (i.paymentStatus === 'Refunded' || i.status === 'Cancelled'))
+    .reduce((sum, i) => sum + (Number(i.finalAmount) || 0), 0);
+  const localTodayNetSales = Math.max(0, todayInvoices.reduce((sum, i) => sum + getInvoiceNetSales(i), 0) - todayRefundTotal);
+  const localTodayBilled = todayInvoices.reduce((sum, i) => sum + (Number(i.finalAmount) || 0), 0);
+  const localTodayTax = todayInvoices.reduce((sum, i) => sum + getInvoiceTaxAmount(i), 0);
+  const localTodayCommissions = Math.round(todayInvoices.reduce((sum, i) => sum + getInvoiceStaffCommission(i), 0));
+
+  const monthlyInvoices = branchInvoices.filter(i => isThisMonth(i.createdAt || i.date) && i.paymentStatus !== 'Refunded' && i.status !== 'Cancelled');
+  const monthlyRefundTotal = branchInvoices
+    .filter(i => isThisMonth(i.createdAt || i.date) && (i.paymentStatus === 'Refunded' || i.status === 'Cancelled'))
+    .reduce((sum, i) => sum + (Number(i.finalAmount) || 0), 0);
+  const localMonthlyNetSales = Math.max(0, monthlyInvoices.reduce((sum, i) => sum + getInvoiceNetSales(i), 0) - monthlyRefundTotal);
+  const localMonthlyBilled = monthlyInvoices.reduce((sum, i) => sum + (Number(i.finalAmount) || 0), 0);
+
+  const todayRevenue = backendStats?.todayRevenue !== undefined ? backendStats.todayRevenue : localTodayNetSales;
+  const todayBilledRevenue = backendStats?.todayBilledRevenue !== undefined ? backendStats.todayBilledRevenue : localTodayBilled;
+  const todayTax = backendStats?.todayTax !== undefined ? backendStats.todayTax : localTodayTax;
+  const todayPaidInvoicesCount = backendStats?.todayInvoices !== undefined ? backendStats.todayInvoices : todayInvoices.length;
+
+  const monthlyRevenue = backendStats?.monthlyRevenue !== undefined ? backendStats.monthlyRevenue : localMonthlyNetSales;
+  const monthlyBilledRevenue = backendStats?.monthlyBilledRevenue !== undefined ? backendStats.monthlyBilledRevenue : localMonthlyBilled;
+
   const todayMaterialCost = backendStats?.todayMaterialCost !== undefined
     ? backendStats.todayMaterialCost
     : getInvoiceMaterialAndProductCosts(todayInvoices);
 
-  const todayOperatingExpenses = branchExpenses.filter(e => isToday(e.date || e.createdAt)).reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+  const localTodayOperatingExpenses = branchExpenses.filter(e => isToday(e.date || e.createdAt)).reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+  const todayOperatingExpenses = backendStats?.todayOperatingExpenses !== undefined
+    ? backendStats.todayOperatingExpenses
+    : localTodayOperatingExpenses;
 
   const todayExpenses = backendStats?.todayExpenses !== undefined
     ? backendStats.todayExpenses
     : (todayOperatingExpenses + todayMaterialCost);
 
-  const monthlyInvoices = branchInvoices.filter(i => isThisMonth(i.createdAt || i.date) && i.paymentStatus !== 'Refunded' && i.status !== 'Cancelled');
+  const todayCommissions = backendStats?.todayCommissions !== undefined
+    ? backendStats.todayCommissions
+    : localTodayCommissions;
+
   const monthlyMaterialCost = backendStats?.monthlyMaterialCost !== undefined
     ? backendStats.monthlyMaterialCost
     : getInvoiceMaterialAndProductCosts(monthlyInvoices);
 
-  const monthlyOperatingExpenses = branchExpenses.filter(e => isThisMonth(e.date || e.createdAt)).reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+  const localMonthlyOperatingExpenses = branchExpenses.filter(e => isThisMonth(e.date || e.createdAt)).reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+  const monthlyOperatingExpenses = backendStats?.monthlyOperatingExpenses !== undefined
+    ? backendStats.monthlyOperatingExpenses
+    : localMonthlyOperatingExpenses;
 
   const monthlyExpenses = backendStats?.monthlyExpenses !== undefined
     ? backendStats.monthlyExpenses
@@ -249,7 +345,7 @@ const Dashboard = ({ setActivePage }) => {
 
   const todayProfit = backendStats?.todayProfit !== undefined
     ? backendStats.todayProfit
-    : (todayRevenue - todayExpenses);
+    : (todayRevenue - todayExpenses - todayCommissions);
 
   const netProfit = backendStats?.netProfit !== undefined
     ? backendStats.netProfit
@@ -268,28 +364,46 @@ const Dashboard = ({ setActivePage }) => {
   const totalCustomers = backendStats?.totalCustomers !== undefined ? backendStats.totalCustomers : salonCustomers.length;
 
   // New Customers (this month)
-  const newCustomersThisMonth = salonCustomers.filter(c => isThisMonth(c.createdAt)).length;
+  const localNewCustomersThisMonth = salonCustomers.filter(c => isThisMonth(c.createdAt)).length;
+  const newCustomersThisMonth = backendStats?.newCustomersThisMonth !== undefined
+    ? backendStats.newCustomersThisMonth
+    : localNewCustomersThisMonth;
 
   // Active Staff
-  const activeStaffCount = backendStats?.activeStaffCount !== undefined ? backendStats.activeStaffCount : salonStaff.filter(s => s.status === 'Active' || !s.status).length;
+  const scopedStaffRosterCount = branchStaff.length;
+  const activeStaffCount = backendStats?.activeStaffCount !== undefined
+    ? backendStats.activeStaffCount
+    : branchStaff.filter(s => s.status === 'Active' || !s.status).length;
 
-  // Stock Warnings
-  const lowStockAlerts = salonProducts.filter(p => p.quantity <= (p.lowStockThreshold || 5));
+  // Stock Warnings (branch-aware while preserving salon-wide shared inventory)
+  const lowStockAlerts = branchProducts.filter(p => p.quantity <= (p.lowStockThreshold || 5));
+  const lowStockAlertCount = backendStats?.lowStockAlerts !== undefined ? backendStats.lowStockAlerts : lowStockAlerts.length;
 
   // Active Memberships
-  const activeMemberships = salonCustomers.filter(c => c.membershipLevel && c.membershipLevel !== 'None');
+  const localActiveMemberships = salonCustomers.filter(c => c.membershipLevel && c.membershipLevel !== 'None').length;
+  const activeMembershipsCount = backendStats?.activeMemberships !== undefined
+    ? backendStats.activeMemberships
+    : localActiveMemberships;
 
-  // Authentic Comparison Contexts (only derived from loaded data; never fabricated)
-  const yesterdayRevenue = branchInvoices
-    .filter(i => isYesterday(i.createdAt || i.date) && i.paymentStatus !== 'Refunded' && i.status !== 'Cancelled')
+  // Authentic Comparison Contexts (prefer live MongoDB backendStats, fallback to local state when offline-mocked in tests)
+  const yesterdayPaid = branchInvoices.filter(i => isYesterday(i.createdAt || i.date) && i.paymentStatus !== 'Refunded' && i.status !== 'Cancelled');
+  const yesterdayRefunds = branchInvoices
+    .filter(i => isYesterday(i.createdAt || i.date) && (i.paymentStatus === 'Refunded' || i.status === 'Cancelled'))
     .reduce((sum, i) => sum + (Number(i.finalAmount) || 0), 0);
+  const localYesterdayRevenue = Math.max(0, yesterdayPaid.reduce((sum, i) => sum + getInvoiceNetSales(i), 0) - yesterdayRefunds);
+  const yesterdayRevenue = backendStats?.yesterdayRevenue !== undefined
+    ? backendStats.yesterdayRevenue
+    : localYesterdayRevenue;
   const revenueDeltaPct = yesterdayRevenue > 0
     ? Number((((todayRevenue - yesterdayRevenue) / yesterdayRevenue) * 100).toFixed(1))
     : null;
   const todayProfitMargin = todayRevenue > 0
     ? Number(((todayProfit / todayRevenue) * 100).toFixed(1))
     : null;
-  const lastMonthNewCustomers = salonCustomers.filter(c => isLastMonth(c.createdAt)).length;
+  const localLastMonthNewCustomers = salonCustomers.filter(c => isLastMonth(c.createdAt)).length;
+  const lastMonthNewCustomers = backendStats?.lastMonthNewCustomers !== undefined
+    ? backendStats.lastMonthNewCustomers
+    : localLastMonthNewCustomers;
   const newCustomersDeltaPct = lastMonthNewCustomers > 0
     ? Number((((newCustomersThisMonth - lastMonthNewCustomers) / lastMonthNewCustomers) * 100).toFixed(1))
     : null;
@@ -1228,6 +1342,18 @@ const Dashboard = ({ setActivePage }) => {
           </div>
         </div>
         <div className="dash-hero-actions">
+          <button
+            type="button"
+            onClick={() => loadStats(true)}
+            disabled={loadingStats}
+            className="outline-btn hide-mobile"
+            aria-label="Refresh dashboard statistics"
+            title="Refresh live database statistics"
+          >
+            <RefreshCw size={14} className={loadingStats ? 'spin' : ''} aria-hidden="true" />
+            <span>{loadingStats ? 'Syncing...' : 'Refresh'}</span>
+          </button>
+
           {/* 1. Primary Action: POS Invoice */}
           <button onClick={() => setActivePage('billing')} className="gold-btn">
             <CreditCard size={15} aria-hidden="true" />
@@ -1258,6 +1384,15 @@ const Dashboard = ({ setActivePage }) => {
 
 
       {/* ─── KPI CARDS GRID ───────────────────────────────────────────────── */}
+      {statsError ? (
+        <ErrorState
+          title="Unable to Load Live Dashboard Statistics"
+          message={statsError}
+          onRetry={() => loadStats(true)}
+        />
+      ) : (loadingStats && !backendStats && branchInvoices.length === 0 && salonCustomers.length === 0) ? (
+        <SkeletonCard count={4} />
+      ) : (
       <div className="dash-kpi-grid">
         <KpiCard
           variant="featured"
@@ -1274,9 +1409,13 @@ const Dashboard = ({ setActivePage }) => {
               : undefined
           }
           subtitle={
-            todayInvoices.length > 0
-              ? `${todayInvoices.length} paid invoice${todayInvoices.length === 1 ? '' : 's'} · ${formatCurrency(monthlyRevenue)} this month`
-              : `${formatCurrency(monthlyRevenue)} revenue this month`
+            todayPaidInvoicesCount > 0
+              ? (todayTax > 0 && todayBilledRevenue !== todayRevenue
+                  ? `${todayPaidInvoicesCount} paid bill${todayPaidInvoicesCount === 1 ? '' : 's'} · ${formatCurrency(todayBilledRevenue)} billed incl. GST`
+                  : `${todayPaidInvoicesCount} paid bill${todayPaidInvoicesCount === 1 ? '' : 's'} · ${formatCurrency(monthlyRevenue)} this month`)
+              : (monthlyBilledRevenue > monthlyRevenue && monthlyRevenue > 0
+                  ? `${formatCurrency(monthlyRevenue)} net (${formatCurrency(monthlyBilledRevenue)} billed) this month`
+                  : `${formatCurrency(monthlyRevenue)} revenue this month`)
           }
           delay={0}
         />
@@ -1296,7 +1435,11 @@ const Dashboard = ({ setActivePage }) => {
                 }
               : undefined
           }
-          subtitle={`Net after ${formatCurrency(todayExpenses)} expenses`}
+          subtitle={
+            todayCommissions > 0
+              ? `After ${formatCurrency(todayExpenses)} expenses & ${formatCurrency(todayCommissions)} comm.`
+              : `Net after ${formatCurrency(todayExpenses)} expenses`
+          }
           delay={35}
         />
         <KpiCard
@@ -1331,8 +1474,8 @@ const Dashboard = ({ setActivePage }) => {
           icon={Users}
           iconColor="var(--text-muted)"
           subtitle={
-            activeMemberships.length > 0
-              ? `${newCustomersThisMonth} new this month · ${activeMemberships.length} members`
+            activeMembershipsCount > 0
+              ? `${newCustomersThisMonth} new this month · ${activeMembershipsCount} members`
               : `${newCustomersThisMonth} new this month`
           }
           delay={140}
@@ -1359,33 +1502,33 @@ const Dashboard = ({ setActivePage }) => {
           icon={UserCheck}
           iconColor="var(--olive-light)"
           subtitle={
-            salonStaff.length > 0
-              ? `${activeStaffCount} currently active · ${salonStaff.length} on roster`
+            Math.max(scopedStaffRosterCount, activeStaffCount) > 0
+              ? `${activeStaffCount} currently active · ${Math.max(scopedStaffRosterCount, activeStaffCount)} on roster`
               : 'No staff profiles configured'
           }
           delay={210}
         />
         <KpiCard
           title="Inventory Alerts"
-          value={<AnimatedNumber value={lowStockAlerts.length} type="number" triggerKey={`${currentBranch?._id || 'all'}-${statsFetchTimestamp}`} />}
+          value={<AnimatedNumber value={lowStockAlertCount} type="number" triggerKey={`${currentBranch?._id || 'all'}-${statsFetchTimestamp}`} />}
           valueColor={
             outOfStockAlertsCount > 0
               ? 'var(--accent-red)'
-              : (lowStockAlerts.length > 0 ? 'var(--accent-orange)' : undefined)
+              : (lowStockAlertCount > 0 ? 'var(--accent-orange)' : undefined)
           }
           icon={Package}
           iconColor={
             outOfStockAlertsCount > 0
               ? 'var(--accent-red)'
-              : (lowStockAlerts.length > 0 ? 'var(--accent-orange)' : 'var(--olive-light)')
+              : (lowStockAlertCount > 0 ? 'var(--accent-orange)' : 'var(--olive-light)')
           }
           semanticState={
             outOfStockAlertsCount > 0
               ? 'danger'
-              : (lowStockAlerts.length > 0 ? 'warn' : 'default')
+              : (lowStockAlertCount > 0 ? 'warn' : 'default')
           }
           statusTag={
-            lowStockAlerts.length > 0
+            lowStockAlertCount > 0
               ? {
                   label: outOfStockAlertsCount > 0
                     ? `${outOfStockAlertsCount} out of stock · needs attention`
@@ -1395,13 +1538,14 @@ const Dashboard = ({ setActivePage }) => {
               : undefined
           }
           subtitle={
-            lowStockAlerts.length > 0
-              ? `${lowStockAlerts.length} item${lowStockAlerts.length === 1 ? '' : 's'} below reorder threshold`
-              : `All ${salonProducts.length} products stocked`
+            lowStockAlertCount > 0
+              ? `${lowStockAlertCount} item${lowStockAlertCount === 1 ? '' : 's'} below reorder threshold`
+              : (branchProducts.length > 0 ? `All ${branchProducts.length} products stocked` : 'All catalog products stocked')
           }
           delay={245}
         />
       </div>
+      )}
 
 
       {/* ─── CHARTS ROW 1: Revenue vs Expenses + Monthly Profit ──────── */}

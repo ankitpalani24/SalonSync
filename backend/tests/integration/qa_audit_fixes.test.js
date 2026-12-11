@@ -492,4 +492,63 @@ describe('QA Audit Regression Suite — Dates, Customers, Staff, Lifecycle & Fin
     expect(res2.status).toBe(201);
     expect(String(res2.body.data.customerId)).toBe(String(walkinCust._id));
   });
+
+  // 9. DASHBOARD STATS RECONCILIATION WITH POS BILLING (TAX, BILLED TOTAL, SHARED STOCK)
+  test('dashboard/stats exposes billedRevenue, taxCollected, commissions, and shared lowStockAlerts per branch', async () => {
+    await models.Product.create({
+      salonId: salonA._id,
+      name: 'Shared Low Stock Oil',
+      sku: 'SHARED-LOW-1',
+      category: 'Hair Care',
+      purchasePrice: 200,
+      sellingPrice: 500,
+      quantity: 2,
+      lowStockThreshold: 5
+    });
+
+    const invRes = await request(app)
+      .post('/api/invoices')
+      .set('Authorization', `Bearer ${ownerAToken}`)
+      .set('Idempotency-Key', 'qa-dash-reconcile-1')
+      .send({
+        customerId: customerA._id,
+        staffId: activeStaff._id,
+        branchId: branchA._id,
+        services: [{ serviceId: serviceA._id, name: serviceA.name, price: 2000, quantity: 1 }],
+        tax: 18,
+        discount: 0,
+        paymentMethod: 'Cash',
+        paymentStatus: 'Paid'
+      });
+    expect(invRes.status).toBe(201);
+    expect(invRes.body.data.finalAmount).toBe(2360);
+
+    const statsRes = await request(app)
+      .get(`/api/dashboard/stats?branchId=${branchA._id}`)
+      .set('Authorization', `Bearer ${ownerAToken}`);
+    expect(statsRes.status).toBe(200);
+    expect(statsRes.body.data.todayBilledRevenue).toBeGreaterThanOrEqual(2360);
+    expect(statsRes.body.data.todayTax).toBeGreaterThanOrEqual(360);
+    expect(statsRes.body.data.todayRevenue).toBeGreaterThanOrEqual(2000);
+    expect(statsRes.body.data.lowStockAlerts).toBeGreaterThanOrEqual(1);
+    expect(typeof statsRes.body.data.yesterdayRevenue).toBe('number');
+    expect(typeof statsRes.body.data.newCustomersThisMonth).toBe('number');
+    expect(typeof statsRes.body.data.lastMonthNewCustomers).toBe('number');
+
+    // Cross-salon branchId & malformed branchId rejected
+    const badBranchRes = await request(app)
+      .get('/api/dashboard/stats?branchId=not-an-object-id')
+      .set('Authorization', `Bearer ${ownerAToken}`);
+    expect(badBranchRes.status).toBe(400);
+
+    const branchB = await models.Branch.create({
+      salonId: salonB._id,
+      name: 'Beta Main Branch',
+      city: 'Pune'
+    });
+    const otherSalonBranchRes = await request(app)
+      .get(`/api/dashboard/stats?branchId=${branchB._id}`)
+      .set('Authorization', `Bearer ${ownerAToken}`);
+    expect(otherSalonBranchRes.status).toBe(404);
+  });
 });

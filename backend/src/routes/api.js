@@ -3168,8 +3168,29 @@ router.get('/commissions', requirePermission('staff.view'), safeHandler(async (r
 // ANALYTICS & PROFIT & LOSS ENGINE
 // ----------------------------------------------------
 router.get('/dashboard/stats', requirePermission('reports.view'), safeHandler(async (req, res) => {
-  const branchId = req.query.branchId || (['STAFF', 'SALON_MANAGER'].includes(req.user.role) ? req.user.branchId : null);
-  
+  const isBranchScopedRole = ['STAFF', 'SALON_MANAGER'].includes(req.user.role);
+  let branchId = isBranchScopedRole ? (req.user.branchId || null) : (req.query.branchId || null);
+
+  if (isBranchScopedRole && req.query.branchId && req.user.branchId && String(req.query.branchId) !== String(req.user.branchId)) {
+    return res.status(403).json({
+      success: false,
+      message: 'Unauthorized: You only have access to your assigned branch'
+    });
+  }
+
+  if (branchId) {
+    if (!mongoose.Types.ObjectId.isValid(branchId)) {
+      return res.status(400).json({ success: false, message: 'Invalid branchId format' });
+    }
+    const branchQuery = req.user.role === 'SUPER_ADMIN'
+      ? { _id: branchId }
+      : { _id: branchId, salonId: req.user.salonId };
+    const branchExists = await models.Branch.exists(branchQuery);
+    if (!branchExists) {
+      return res.status(404).json({ success: false, message: 'Branch not found for this salon' });
+    }
+  }
+
   const stats = await financialService.getDashboardStats({
     salonId: req.user.salonId,
     branchId
@@ -3178,16 +3199,23 @@ router.get('/dashboard/stats', requirePermission('reports.view'), safeHandler(as
   res.json({
     success: true,
     data: {
+      branchId: branchId ? String(branchId) : null,
       todayRevenue: stats.today.revenue,
+      yesterdayRevenue: stats.yesterday.revenue,
+      todayBilledRevenue: stats.today.billedRevenue,
+      todayTax: stats.today.taxCollected,
       todayExpenses: stats.today.expenses,
       todayOperatingExpenses: stats.today.operatingExpenses,
       todayMaterialCost: stats.today.productCosts,
       todayProductCosts: stats.today.productCosts,
+      todayCommissions: stats.today.commissions,
       todayProfit: stats.today.profit,
       todayAppointments: stats.today.appointments,
       todayCompletedAppointments: stats.today.completedAppointments,
       todayInvoices: stats.today.invoices,
       monthlyRevenue: stats.monthly.revenue,
+      monthlyBilledRevenue: stats.monthly.billedRevenue,
+      monthlyTax: stats.monthly.taxCollected,
       monthlyExpenses: stats.monthly.expenses,
       monthlyOperatingExpenses: stats.monthly.operatingExpenses,
       monthlyMaterialCost: stats.monthly.productCosts,
@@ -3197,6 +3225,8 @@ router.get('/dashboard/stats', requirePermission('reports.view'), safeHandler(as
       profitMargin: stats.monthly.profitMargin,
       monthlyAppointments: stats.monthly.appointments,
       totalCustomers: stats.totalCustomers,
+      newCustomersThisMonth: stats.newCustomersThisMonth,
+      lastMonthNewCustomers: stats.lastMonthNewCustomers,
       totalAppointments: stats.monthly.appointments,
       activeStaffCount: stats.activeStaffCount,
       activeMemberships: stats.activeMembershipsCount,

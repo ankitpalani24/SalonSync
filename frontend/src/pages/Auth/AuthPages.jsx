@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Mail, Lock, Phone, User, Home, MapPin, Building, Key, X } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
+import { API_URL } from '../../config/api';
 
 const AuthPages = ({ defaultView = 'login', onAuthSuccess, onBackToLanding }) => {
   const { login, signup, addToast } = useApp();
@@ -71,8 +72,6 @@ const AuthPages = ({ defaultView = 'login', onAuthSuccess, onBackToLanding }) =>
       addToast(result.message || 'Registration failed', 'error');
     }
   };
-
-  const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
 
   const handleForgotSubmit = async (e) => {
     e.preventDefault();

@@ -155,19 +155,20 @@ const StaffDashboard = ({ setActivePage }) => {
   const completedMonth = monthAppts.filter(a => a.status === 'Completed').length;
 
   const myInvoices = (db.invoices || []).filter(i => {
+    if (i.paymentStatus === 'Refunded' || i.status === 'Cancelled') return false;
     const sid = typeof i.staffId === 'object' ? i.staffId?._id : i.staffId;
     return String(sid) === String(staffId);
   });
-  const myInvoicesMonth = myInvoices.filter(i => i.createdAt && formatLocalDateStr(i.createdAt) >= startOfMonthStr);
+  const myInvoicesMonth = myInvoices.filter(i => (i.createdAt || i.date) && formatLocalDateStr(i.createdAt || i.date) >= startOfMonthStr);
 
   // Commission Calculations
   const getCommissionForInvoice = (inv) => {
     if (!inv || !myStaff) return 0;
     let servicesTotal = 0;
     (inv.services || []).forEach(item => {
-      servicesTotal += (item.price || 0) * (item.quantity || 1);
+      servicesTotal += (Number(item.price) || 0) * (Number(item.quantity) || 1);
     });
-    const rate = myStaff.commissionPercentage || 15;
+    const rate = Number(myStaff.commissionPercentage) || 0;
     return Math.round(servicesTotal * (rate / 100));
   };
 
@@ -305,8 +306,8 @@ const StaffDashboard = ({ setActivePage }) => {
           </div>
           <div className="dash-kpi-value" style={{ color: 'var(--gold-accent)' }}>₹{totalMonthlyEarnings.toLocaleString()}</div>
           <div className="dash-kpi-footer">
-            <div className="dash-kpi-subtitle">Base ₹{baseSalary.toLocaleString()} + Comm.</div>
-            <span className="dash-kpi-trend up">+15%</span>
+            <div className="dash-kpi-subtitle">Base ₹{baseSalary.toLocaleString()} + Comm. ₹{monthlyCommission.toLocaleString()}</div>
+            <span className="dash-kpi-trend up">{Number(myStaff?.commissionPercentage) || 0}% Rate</span>
           </div>
         </div>
 

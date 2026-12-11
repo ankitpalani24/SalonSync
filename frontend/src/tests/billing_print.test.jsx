@@ -18,6 +18,44 @@ const mockUpdateAppointmentStatus = vi.fn();
 const mockAddNotification = vi.fn();
 const mockAddToast = vi.fn();
 
+const defaultInvoices = [
+  {
+    _id: 'inv1',
+    invoiceNumber: 'INV-2026-0101',
+    customerId: 'c1',
+    staffId: 'st1',
+    branchId: 'b1',
+    services: [{ serviceId: 'srv1', name: 'Keratin Spa', category: 'Hair', price: 2500, quantity: 1 }],
+    products: [{ productId: 'prod1', name: 'Argan Serum', price: 800, quantity: 2 }],
+    tax: 18,
+    discount: 300,
+    loyaltyPointsRedeemed: 100,
+    finalAmount: 4438,
+    paymentMethod: 'UPI',
+    paymentStatus: 'Paid',
+    createdAt: '2026-12-01T10:30:00.000Z'
+  }
+];
+
+const mockDb = {
+  customers: [
+    { _id: 'c1', name: 'Ananya Verma', phone: '9876501122', email: 'ananya@example.com', loyaltyPoints: 200 }
+  ],
+  staff: [
+    { _id: 'st1', name: 'Rohan Stylist', branchId: 'b1', status: 'Active' }
+  ],
+  services: [
+    { _id: 'srv1', name: 'Keratin Spa', category: 'Hair', price: 2500 }
+  ],
+  products: [
+    { _id: 'prod1', name: 'Argan Serum', sku: 'ARG-01', sellingPrice: 800, quantity: 10 }
+  ],
+  branches: [
+    { _id: 'b1', name: 'Bandra Flagship' }
+  ],
+  invoices: [...defaultInvoices]
+};
+
 vi.mock('../context/AppContext', () => ({
   useApp: () => ({
     currentSalon: {
@@ -43,38 +81,7 @@ vi.mock('../context/AppContext', () => ({
       BILLING_CREATE: 'billing.create',
       BILLING_REFUND: 'billing.refund'
     },
-    db: {
-      customers: [
-        { _id: 'c1', name: 'Ananya Verma', phone: '9876501122', email: 'ananya@example.com', loyaltyPoints: 200 }
-      ],
-      staff: [
-        { _id: 'st1', name: 'Rohan Stylist', branchId: 'b1', status: 'Active' }
-      ],
-      services: [
-        { _id: 'srv1', name: 'Keratin Spa', category: 'Hair', price: 2500 }
-      ],
-      products: [
-        { _id: 'prod1', name: 'Argan Serum', sku: 'ARG-01', sellingPrice: 800, quantity: 10 }
-      ],
-      invoices: [
-        {
-          _id: 'inv1',
-          invoiceNumber: 'INV-2026-0101',
-          customerId: 'c1',
-          staffId: 'st1',
-          branchId: 'b1',
-          services: [{ serviceId: 'srv1', name: 'Keratin Spa', category: 'Hair', price: 2500, quantity: 1 }],
-          products: [{ productId: 'prod1', name: 'Argan Serum', price: 800, quantity: 2 }],
-          tax: 18,
-          discount: 300,
-          loyaltyPointsRedeemed: 100,
-          finalAmount: 4438,
-          paymentMethod: 'UPI',
-          paymentStatus: 'Paid',
-          createdAt: '2026-12-01T10:30:00.000Z'
-        }
-      ]
-    }
+    db: mockDb
   })
 }));
 
@@ -83,6 +90,8 @@ import AuthPages from '../pages/Auth/AuthPages';
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockDb.branches = [{ _id: 'b1', name: 'Bandra Flagship' }];
+  mockDb.invoices = [...defaultInvoices];
   window.print = vi.fn();
   window.confirm = vi.fn(() => true);
 });
@@ -282,5 +291,69 @@ describe('Phase 1 — Invoice Printing & PDF Download QA Tests', () => {
       expect(screen.getByText(/Password reset is not yet implemented/i)).toBeTruthy();
     });
     expect(screen.queryByText(/A 6-digit OTP code has been sent/i)).toBeNull();
+  });
+
+  test('Billing History KPI cards filter by currentBranch and exclude Refunded & Cancelled bills from revenue', () => {
+    const todayIso = new Date().toISOString();
+    mockDb.branches = [
+      { _id: 'b1', name: 'Bandra Flagship' },
+      { _id: 'b2', name: 'Juhu Suite' }
+    ];
+    mockDb.invoices = [
+      {
+        _id: 'inv-paid-b1',
+        invoiceNumber: 'INV-B1-1',
+        branchId: 'b1',
+        services: [{ serviceId: 'srv1', name: 'Haircut', price: 1000, quantity: 1 }],
+        products: [],
+        tax: 18,
+        discount: 0,
+        finalAmount: 1180,
+        paymentMethod: 'UPI',
+        paymentStatus: 'Paid',
+        createdAt: todayIso
+      },
+      {
+        _id: 'inv-refund-b1',
+        invoiceNumber: 'INV-B1-REF',
+        branchId: 'b1',
+        services: [{ serviceId: 'srv1', name: 'Hair Spa', price: 2000, quantity: 1 }],
+        products: [],
+        tax: 18,
+        discount: 0,
+        finalAmount: 2360,
+        paymentMethod: 'Cash',
+        paymentStatus: 'Refunded',
+        createdAt: todayIso
+      },
+      {
+        _id: 'inv-paid-b2',
+        invoiceNumber: 'INV-B2-OTHER',
+        branchId: 'b2',
+        services: [{ serviceId: 'srv1', name: 'Other Branch', price: 5000, quantity: 1 }],
+        products: [],
+        tax: 0,
+        discount: 0,
+        finalAmount: 5000,
+        paymentMethod: 'Card',
+        paymentStatus: 'Paid',
+        createdAt: todayIso
+      }
+    ];
+
+    const { container } = render(<Billing />);
+    fireEvent.click(screen.getByRole('button', { name: /Invoice History/i }));
+
+    const kpiValues = Array.from(container.querySelectorAll('.billing-kpi-value')).map(el => el.textContent);
+    const kpiLabels = Array.from(container.querySelectorAll('.billing-kpi-label')).map(el => el.textContent);
+
+    // Only 1 Paid invoice in b1; refunded b1 and paid b2 are excluded from revenue & paid counts
+    expect(kpiValues[0]).toBe('1');
+    expect(kpiLabels[0]).toContain('Paid Invoices (1 refunded)');
+    expect(kpiValues[1]).toContain('1,180');
+    expect(kpiLabels[1]).toContain('Net ₹1,000');
+    expect(kpiValues[2]).toContain('1,180');
+    expect(kpiValues[3]).toBe('1');
+    expect(kpiLabels[3]).toContain('1,180');
   });
 });

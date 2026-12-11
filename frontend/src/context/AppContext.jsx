@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import * as mockData from '../data/mockData';
 import { API_URL } from '../config/api';
 import { hasPlanFeature, PLAN_LIMITS } from '../config/subscriptions';
@@ -6,6 +6,7 @@ import { hasPlanFeature, PLAN_LIMITS } from '../config/subscriptions';
 const AppContext = createContext();
 
 export const AppProvider = ({ children }) => {
+  const skipNextAutoSyncRef = useRef(false);
   const safeParse = (str, fallback = null) => {
     if (!str || str === 'undefined') return fallback;
     try {
@@ -37,10 +38,12 @@ export const AppProvider = ({ children }) => {
     return safeParse(localStorage.getItem('branch'));
   });
 
-  // DB collections state
+  // DB collections state (never seed authenticated sessions with fake mock data)
   const [db, setDb] = useState(() => {
+    const hasSession = Boolean(localStorage.getItem('token'));
     const getLocal = (key, defaultVal) => {
-      return safeParse(localStorage.getItem(key), defaultVal);
+      const emptyFallback = Array.isArray(defaultVal) ? [] : {};
+      return safeParse(localStorage.getItem(key), hasSession ? emptyFallback : defaultVal);
     };
     return {
       salons: getLocal('sf_salons', mockData.mockSalons),
@@ -139,15 +142,57 @@ export const AppProvider = ({ children }) => {
     }
   };
 
+  // Helper to check role permission for an arbitrary user object (used during sync)
+  const roleCanAccess = (role, permission) => {
+    if (!permission) return true;
+    if (!role) return false;
+    const perms = ROLE_PERMISSIONS[role] || [];
+    return perms.includes('*') || perms.includes(permission);
+  };
+
+  // Clear local auth & cached data when backend rejects an expired/invalid JWT (HTTP 401)
+  const handleSessionExpired = (message = 'Your session has expired. Please sign in again.') => {
+    setCurrentUser(null);
+    setCurrentSalon(null);
+    setCurrentBranch(null);
+    localStorage.removeItem('user');
+    localStorage.removeItem('salon');
+    localStorage.removeItem('branch');
+    localStorage.removeItem('token');
+    localStorage.removeItem('salonsync_active_page');
+    [
+      'sf_salons', 'sf_branches', 'sf_users', 'sf_customers',
+      'sf_services', 'sf_packages', 'sf_memberships', 'sf_staff',
+      'sf_products', 'sf_suppliers', 'sf_expenses', 'sf_appointments',
+      'sf_invoices', 'sf_attendance', 'sf_commissions', 'sf_notifications',
+      'sf_reviews', 'sf_loyalty_rewards', 'sf_loyalty_rules',
+      'sf_loyalty_transactions', 'sf_customer_memberships', 'sf_whatsapp_config',
+      'sf_whatsapp_templates', 'sf_notification_prefs', 'sf_audit_logs', 'sf_subscription'
+    ].forEach(k => localStorage.removeItem(k));
+    setDb({
+      salons: [], branches: [], users: [], customers: [], services: [], packages: [],
+      memberships: [], staff: [], products: [], suppliers: [], expenses: [], appointments: [],
+      invoices: [], attendance: [], commissions: [], notifications: [], reviews: [],
+      loyaltyRewards: [], loyaltyRules: [], loyaltyTransactions: [], customerMemberships: [],
+      whatsAppConfig: {}, whatsAppTemplates: {}, notificationPrefs: {}, auditLogs: [], subscription: {}
+    });
+    addToast(message, 'error');
+  };
+
   // Sync all collection data from backend DB
   const syncBackendData = async (token = localStorage.getItem('token'), user = currentUser) => {
     if (!token) return;
     try {
       const headers = { 'Authorization': `Bearer ${token}` };
+      const userRole = user?.role || currentUser?.role;
       
       // Fetch active salon safely
       try {
         const salonRes = await fetch(`${API_URL}/salons/mine`, { headers });
+        if (salonRes.status === 401) {
+          handleSessionExpired();
+          return;
+        }
         const salonData = await salonRes.json();
         if (salonData.success && salonData.data) {
           setCurrentSalon(salonData.data);
@@ -161,6 +206,10 @@ export const AppProvider = ({ children }) => {
       let activeBranches = [];
       try {
         const branchRes = await fetch(`${API_URL}/branches`, { headers });
+        if (branchRes.status === 401) {
+          handleSessionExpired();
+          return;
+        }
         const branchData = await branchRes.json();
         if (branchData.success && Array.isArray(branchData.data)) {
           activeBranches = branchData.data;
@@ -203,33 +252,42 @@ export const AppProvider = ({ children }) => {
         console.warn('Could not fetch branches:', e.message);
       }
 
-      // Fetch other collections with Promise.allSettled for maximum fault tolerance
+      // Only request endpoints permitted for this user's role to avoid avoidable 403 errors
       const endpointKeys = [
-        ['customers', 'sf_customers'],
-        ['appointments', 'sf_appointments'],
-        ['services', 'sf_services'],
-        ['packages', 'sf_packages'],
-        ['expenses', 'sf_expenses'],
-        ['invoices', 'sf_invoices'],
-        ['products', 'sf_products'],
-        ['suppliers', 'sf_suppliers'],
-        ['staff', 'sf_staff'],
-        ['attendance', 'sf_attendance'],
-        ['commissions', 'sf_commissions'],
-        ['salons', 'sf_salons'],
-        ['inventory-consumptions', 'sf_inventory_consumptions']
-      ];
+        ['customers', 'sf_customers', PERMISSIONS.CUSTOMERS_VIEW],
+        ['appointments', 'sf_appointments', PERMISSIONS.APPOINTMENTS_VIEW],
+        ['services', 'sf_services', PERMISSIONS.INVENTORY_VIEW],
+        ['packages', 'sf_packages', PERMISSIONS.INVENTORY_VIEW],
+        ['expenses', 'sf_expenses', PERMISSIONS.REPORTS_VIEW],
+        ['invoices', 'sf_invoices', PERMISSIONS.BILLING_VIEW],
+        ['products', 'sf_products', PERMISSIONS.INVENTORY_VIEW],
+        ['suppliers', 'sf_suppliers', PERMISSIONS.INVENTORY_VIEW],
+        ['staff', 'sf_staff', PERMISSIONS.STAFF_VIEW],
+        ['attendance', 'sf_attendance', PERMISSIONS.STAFF_VIEW],
+        ['commissions', 'sf_commissions', PERMISSIONS.STAFF_VIEW],
+        ['salons', 'sf_salons', null],
+        ['inventory-consumptions', 'sf_inventory_consumptions', PERMISSIONS.INVENTORY_VIEW]
+      ].filter(([, , reqPerm]) => roleCanAccess(userRole, reqPerm));
 
       const results = await Promise.allSettled(
-        endpointKeys.map(([ep]) => fetch(`${API_URL}/${ep}`, { headers }).then(r => r.json()))
+        endpointKeys.map(async ([ep]) => {
+          const res = await fetch(`${API_URL}/${ep}`, { headers });
+          const body = await res.json().catch(() => ({}));
+          return { status: res.status, body };
+        })
       );
+
+      if (results.some(r => r.status === 'fulfilled' && r.value?.status === 401)) {
+        handleSessionExpired();
+        return;
+      }
 
       const updates = {};
       results.forEach((res, index) => {
         const [epKey, storageKey] = endpointKeys[index];
-        if (res.status === 'fulfilled' && res.value && res.value.success && Array.isArray(res.value.data)) {
-          updates[epKey] = res.value.data;
-          localStorage.setItem(storageKey, JSON.stringify(res.value.data));
+        if (res.status === 'fulfilled' && res.value?.body?.success && Array.isArray(res.value.body.data)) {
+          updates[epKey] = res.value.body.data;
+          localStorage.setItem(storageKey, JSON.stringify(res.value.body.data));
         }
       });
 
@@ -247,11 +305,15 @@ export const AppProvider = ({ children }) => {
     }
   };
 
-  // Sync on startup / mount
+  // Sync on startup / mount (deduplicated when login/signup already triggered sync)
   useEffect(() => {
     const token = localStorage.getItem('token');
     if (token && currentUser) {
-      syncBackendData(token);
+      if (skipNextAutoSyncRef.current) {
+        skipNextAutoSyncRef.current = false;
+        return;
+      }
+      syncBackendData(token, currentUser);
     } else {
       syncPublicData();
     }
@@ -278,6 +340,7 @@ export const AppProvider = ({ children }) => {
       if (res.ok && data.success) {
         localStorage.setItem('token', data.token);
         localStorage.setItem('user', JSON.stringify(data.user));
+        skipNextAutoSyncRef.current = true;
         setCurrentUser(data.user);
         await syncBackendData(data.token, data.user);
         return { success: true, user: data.user };
@@ -300,6 +363,7 @@ export const AppProvider = ({ children }) => {
       if (res.ok && data.success) {
         localStorage.setItem('token', data.token);
         localStorage.setItem('user', JSON.stringify(data.user));
+        skipNextAutoSyncRef.current = true;
         setCurrentUser(data.user);
         await syncBackendData(data.token, data.user);
         return { success: true };
@@ -330,6 +394,7 @@ export const AppProvider = ({ children }) => {
     localStorage.removeItem('salon');
     localStorage.removeItem('branch');
     localStorage.removeItem('token');
+    localStorage.removeItem('salonsync_active_page');
     [
       'sf_salons', 'sf_branches', 'sf_users', 'sf_customers', 
       'sf_services', 'sf_packages', 'sf_memberships', 'sf_staff', 
@@ -741,20 +806,34 @@ export const AppProvider = ({ children }) => {
   const fetchDashboardStats = async (branchId = null) => {
     try {
       const token = localStorage.getItem('token');
-      if (token) {
-        const query = branchId ? `?branchId=${branchId}` : '';
-        const res = await fetch(`${API_URL}/dashboard/stats${query}`, {
-          headers: { 'Authorization': `Bearer ${token}` }
-        });
-        const data = await res.json();
-        if (data.success) {
-          return data.data;
-        }
+      if (!token) {
+        return { __error: true, status: 401, message: 'Please sign in to load dashboard statistics.' };
       }
+      const query = branchId ? `?branchId=${branchId}` : '';
+      const res = await fetch(`${API_URL}/dashboard/stats${query}`, {
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        handleSessionExpired(data.message || 'Your session has expired. Please sign in again.');
+        return { __error: true, status: 401, message: data.message || 'Session expired. Please sign in again.' };
+      }
+      if (!res.ok || !data.success) {
+        return {
+          __error: true,
+          status: res.status,
+          message: data.message || `Failed to load dashboard statistics (HTTP ${res.status}).`
+        };
+      }
+      return data.data;
     } catch (err) {
       console.warn('Dashboard stats API failed:', err.message);
+      return {
+        __error: true,
+        status: 0,
+        message: 'Unable to reach dashboard API server. Verify the backend is running and retry.'
+      };
     }
-    return null;
   };
 
   const fetchFranchiseOverview = async (period = 'month', startDate = null, endDate = null) => {

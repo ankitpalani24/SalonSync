@@ -151,6 +151,9 @@ const getFinancialSummary = async ({
   let grossRevenue = 0;
   let discounts = 0;
   let refunds = 0;
+  let taxCollected = 0;
+  let billedRevenue = 0;
+  let loyaltyDiscounts = 0;
   let refundCount = 0;
   let paidInvoiceCount = 0;
 
@@ -169,8 +172,20 @@ const getFinancialSummary = async ({
       invItemGross += (Number(p.price) || 0) * (Number(p.quantity) || 1);
     });
 
-    grossRevenue += (invItemGross || Number(inv.finalAmount) || 0);
-    discounts += (Number(inv.discount) || 0);
+    const invGross = invItemGross || Number(inv.finalAmount) || 0;
+    const invDiscount = Number(inv.discount) || 0;
+    const invTaxPct = Number(inv.tax) || 0;
+    const invTaxAmt = invItemGross > 0 && invTaxPct > 0 ? Math.round(invItemGross * (invTaxPct / 100)) : 0;
+    const invBilled = Number(inv.finalAmount) || 0;
+    const expectedAfterDiscount = Math.max(0, invGross + invTaxAmt - invDiscount);
+
+    grossRevenue += invGross;
+    discounts += invDiscount;
+    taxCollected += invTaxAmt;
+    billedRevenue += invBilled;
+    if (invBilled < expectedAfterDiscount && invItemGross > 0) {
+      loyaltyDiscounts += (expectedAfterDiscount - invBilled);
+    }
     paidInvoiceCount += 1;
   });
 
@@ -416,6 +431,9 @@ const getFinancialSummary = async ({
       discounts: Math.round(discounts),
       refunds: Math.round(refunds),
       netRevenue: Math.round(netRevenue),
+      taxCollected: Math.round(taxCollected),
+      billedRevenue: Math.round(billedRevenue),
+      loyaltyDiscounts: Math.round(loyaltyDiscounts),
       productCosts: Math.round(productCosts),
       serviceMaterialCosts: Math.round(serviceMaterialCosts),
       productSaleCosts: Math.round(productSaleCosts),
@@ -692,22 +710,47 @@ const getDashboardStats = async ({ salonId, branchId = null }) => {
     baseFilter.branchId = branchId;
   }
 
-  // Parallel retrieval of today summary, monthly summary, historical trends, and counts
+  const productStockFilter = salonId
+    ? {
+        salonId,
+        ...(branchId && mongoose.Types.ObjectId.isValid(branchId)
+          ? { $or: [{ branchId }, { branchId: { $exists: false } }, { branchId: null }] }
+          : {})
+      }
+    : baseFilter;
+
+  const thisMonthBounds = getDateRangeBounds('this_month');
+  const lastMonthBounds = getDateRangeBounds('last_month');
+  const customerTenantFilter = salonId ? { salonId } : {};
+
+  // Parallel retrieval of today/yesterday/monthly summaries, customer acquisition counts, and live counts
   const [
     todaySummary,
+    yesterdaySummary,
     monthSummary,
     trends,
     activeStaffCount,
     activeMembershipsCount,
+    newCustomersThisMonth,
+    lastMonthNewCustomers,
     lowStockProducts
   ] = await Promise.all([
     getFinancialSummary({ salonId, branchId, horizon: 'today' }),
+    getFinancialSummary({ salonId, branchId, horizon: 'yesterday' }),
     getFinancialSummary({ salonId, branchId, horizon: 'this_month' }),
     getHistoricalTrends({ salonId, branchId }),
     models.Staff.countDocuments({ ...baseFilter, status: { $ne: 'Inactive' } }),
-    models.Customer.countDocuments({ ...baseFilter, membershipLevel: { $ne: 'None' } }),
+    models.Customer.countDocuments({ ...customerTenantFilter, membershipLevel: { $ne: 'None' } }),
+    models.Customer.countDocuments({
+      ...customerTenantFilter,
+      createdAt: { $gte: thisMonthBounds.startDate, $lte: thisMonthBounds.endDate }
+    }),
+    models.Customer.countDocuments({
+      ...customerTenantFilter,
+      createdAt: { $gte: lastMonthBounds.startDate, $lte: lastMonthBounds.endDate }
+    }),
     models.Product.countDocuments({
-      ...baseFilter,
+      ...productStockFilter,
       $expr: { $lte: ['$quantity', { $ifNull: ['$lowStockThreshold', 5] }] }
     })
   ]);
@@ -715,18 +758,27 @@ const getDashboardStats = async ({ salonId, branchId = null }) => {
   return {
     today: {
       revenue: todaySummary.metrics.netRevenue,
+      billedRevenue: todaySummary.metrics.billedRevenue,
+      taxCollected: todaySummary.metrics.taxCollected,
       expenses: todaySummary.metrics.totalExpenses,
       operatingExpenses: todaySummary.metrics.operatingExpenses,
       productCosts: todaySummary.metrics.productCosts,
       serviceMaterialCosts: todaySummary.metrics.serviceMaterialCosts,
       productSaleCosts: todaySummary.metrics.productSaleCosts,
+      commissions: todaySummary.metrics.staffCommissions,
       profit: todaySummary.metrics.netProfit,
       appointments: todaySummary.counts.appointmentCount,
       completedAppointments: todaySummary.counts.completedAppointmentCount,
       invoices: todaySummary.counts.paidInvoiceCount
     },
+    yesterday: {
+      revenue: yesterdaySummary.metrics.netRevenue,
+      billedRevenue: yesterdaySummary.metrics.billedRevenue
+    },
     monthly: {
       revenue: monthSummary.metrics.netRevenue,
+      billedRevenue: monthSummary.metrics.billedRevenue,
+      taxCollected: monthSummary.metrics.taxCollected,
       expenses: monthSummary.metrics.totalExpenses,
       operatingExpenses: monthSummary.metrics.operatingExpenses,
       productCosts: monthSummary.metrics.productCosts,
@@ -740,6 +792,8 @@ const getDashboardStats = async ({ salonId, branchId = null }) => {
       invoices: monthSummary.counts.paidInvoiceCount
     },
     totalCustomers: monthSummary.counts.customerCount,
+    newCustomersThisMonth,
+    lastMonthNewCustomers,
     activeStaffCount,
     activeMembershipsCount,
     lowStockAlertsCount: lowStockProducts,

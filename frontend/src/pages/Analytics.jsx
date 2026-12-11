@@ -121,7 +121,7 @@ const Analytics = () => {
     };
     loadAnalytics();
     return () => { isMounted = false; };
-  }, [dateHorizon, selectedBranchId, customStartDate, customEndDate, fetchFinancialAnalytics]);
+  }, [dateHorizon, selectedBranchId, customStartDate, customEndDate, fetchFinancialAnalytics, db.invoices, db.expenses]);
 
   // ────────────────────────────────────────────────────────────────────────────
   // CLIENT-SIDE BUSINESS LOGIC ENGINE (FALLBACK / PARALLEL CALCULATION)
@@ -345,12 +345,20 @@ const Analytics = () => {
     }
 
     return branches.map(br => {
-      const bInvoices = rawInvoices.filter(i => String(typeof i.branchId === 'object' ? i.branchId?._id : i.branchId) === String(br._id));
+      const bInvoices = rawInvoices.filter(i =>
+        String(typeof i.branchId === 'object' ? i.branchId?._id : i.branchId) === String(br._id) &&
+        i.paymentStatus !== 'Refunded' &&
+        i.status !== 'Cancelled'
+      );
       const bExpenses = rawExpenses.filter(e => String(typeof e.branchId === 'object' ? e.branchId?._id : e.branchId) === String(br._id));
 
-      const bRev = bInvoices.reduce((sum, i) => sum + (Number(i.finalAmount) || 0), 0);
+      const bRev = bInvoices.reduce((sum, i) => {
+        const sub = (i.services || []).reduce((a, s) => a + (Number(s.price) || 0) * (Number(s.quantity) || 1), 0) +
+          (i.products || []).reduce((a, p) => a + (Number(p.price) || 0) * (Number(p.quantity) || 1), 0);
+        return sum + Math.max(0, (sub || Number(i.finalAmount) || 0) - (Number(i.discount) || 0));
+      }, 0);
       const bExp = bExpenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
-      const bProfit = Math.max(0, bRev - bExp);
+      const bProfit = bRev - bExp;
       const bAov = bInvoices.length > 0 ? Math.round(bRev / bInvoices.length) : 0;
 
       return {
@@ -572,7 +580,12 @@ const Analytics = () => {
           <h3 style={{ fontSize: '1.5rem', color: '#3498db', marginTop: '0.25rem', fontWeight: '800' }}>
             {formatCurrency(financialMetrics.netRevenue)}
           </h3>
-          <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>−{formatCurrency(financialMetrics.discounts)} disc & −{formatCurrency(financialMetrics.refunds)} refunds</span>
+          <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>
+            −{formatCurrency(financialMetrics.discounts)} disc & −{formatCurrency(financialMetrics.refunds)} refunds
+            {(financialMetrics.taxCollected > 0 || (financialMetrics.billedRevenue > 0 && financialMetrics.billedRevenue !== financialMetrics.netRevenue))
+              ? ` · ${formatCurrency(financialMetrics.billedRevenue)} billed incl. GST`
+              : ''}
+          </span>
         </div>
 
         {/* Metric 3: Operating Expenses */}

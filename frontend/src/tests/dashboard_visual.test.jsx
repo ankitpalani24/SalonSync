@@ -12,51 +12,58 @@ import {
 
 const nowIso = new Date().toISOString();
 const yesterdayIso = new Date(Date.now() - 86400000).toISOString();
+const mockFetchDashboardStats = vi.fn().mockResolvedValue(null);
+const mockCurrentUser = { _id: 'u1', name: 'Alexander Wright', role: 'SALON_OWNER', salonId: 's1' };
+const mockCurrentBranch = { _id: 'b1', name: 'Bandra Flagship' };
+const mockTenantFilter = (arr) => arr || [];
+const mockDb = {
+  invoices: [
+    { _id: 'i1', branchId: 'b1', finalAmount: 4500, paymentStatus: 'Paid', paymentMethod: 'UPI', services: [], products: [], createdAt: nowIso },
+    { _id: 'i2', branchId: 'b1', finalAmount: 3000, paymentStatus: 'Paid', paymentMethod: 'Cash', services: [], products: [], createdAt: yesterdayIso }
+  ],
+  expenses: [
+    { _id: 'e1', branchId: 'b1', amount: 1200, category: 'Utilities', date: nowIso }
+  ],
+  appointments: [
+    { _id: 'a1', branchId: 'b1', status: 'Completed', services: [{ name: 'Haircut' }], date: nowIso, time: '10:00' },
+    { _id: 'a2', branchId: 'b1', status: 'Scheduled', services: [{ name: 'Facial' }], date: nowIso, time: '16:00' }
+  ],
+  customers: [
+    { _id: 'c1', name: 'Riya', membershipLevel: 'Gold', createdAt: nowIso },
+    { _id: 'c2', name: 'Aarav', membershipLevel: 'None', createdAt: yesterdayIso }
+  ],
+  staff: [
+    { _id: 'st1', name: 'Emma', status: 'Active' },
+    { _id: 'st2', name: 'Liam', status: 'Inactive' }
+  ],
+  products: [
+    { _id: 'p1', name: 'Keratin Serum', sku: 'KS-1', quantity: 2, lowStockThreshold: 5 },
+    { _id: 'p2', name: 'Hair Wax', sku: 'HW-2', quantity: 20, lowStockThreshold: 5 }
+  ],
+  services: [],
+  salons: [],
+  branches: [{ _id: 'b1', name: 'Bandra Flagship' }]
+};
 
 vi.mock('../context/AppContext', () => ({
   useApp: () => ({
-    currentUser: { _id: 'u1', name: 'Alexander Wright', role: 'SALON_OWNER', salonId: 's1' },
-    currentBranch: { _id: 'b1', name: 'Bandra Flagship' },
-    tenantFilter: (arr) => arr || [],
-    fetchDashboardStats: vi.fn().mockResolvedValue(null),
+    currentUser: mockCurrentUser,
+    currentBranch: mockCurrentBranch,
+    tenantFilter: mockTenantFilter,
+    fetchDashboardStats: mockFetchDashboardStats,
     updateAppointmentStatus: vi.fn(),
     addAppointment: vi.fn(),
     addNotification: vi.fn(),
     addToast: vi.fn(),
-    db: {
-      invoices: [
-        { _id: 'i1', branchId: 'b1', finalAmount: 4500, paymentStatus: 'Paid', paymentMethod: 'UPI', services: [], products: [], createdAt: nowIso },
-        { _id: 'i2', branchId: 'b1', finalAmount: 3000, paymentStatus: 'Paid', paymentMethod: 'Cash', services: [], products: [], createdAt: yesterdayIso }
-      ],
-      expenses: [
-        { _id: 'e1', branchId: 'b1', amount: 1200, category: 'Utilities', date: nowIso }
-      ],
-      appointments: [
-        { _id: 'a1', branchId: 'b1', status: 'Completed', services: [{ name: 'Haircut' }], date: nowIso, time: '10:00' },
-        { _id: 'a2', branchId: 'b1', status: 'Scheduled', services: [{ name: 'Facial' }], date: nowIso, time: '16:00' }
-      ],
-      customers: [
-        { _id: 'c1', name: 'Riya', membershipLevel: 'Gold', createdAt: nowIso },
-        { _id: 'c2', name: 'Aarav', membershipLevel: 'None', createdAt: yesterdayIso }
-      ],
-      staff: [
-        { _id: 'st1', name: 'Emma', status: 'Active' },
-        { _id: 'st2', name: 'Liam', status: 'Inactive' }
-      ],
-      products: [
-        { _id: 'p1', name: 'Keratin Serum', sku: 'KS-1', quantity: 2, lowStockThreshold: 5 },
-        { _id: 'p2', name: 'Hair Wax', sku: 'HW-2', quantity: 20, lowStockThreshold: 5 }
-      ],
-      services: [],
-      salons: [],
-      branches: [{ _id: 'b1', name: 'Bandra Flagship' }]
-    }
+    db: mockDb
   })
 }));
 
 import Dashboard from '../pages/Dashboard';
 
 afterEach(() => {
+  mockFetchDashboardStats.mockReset();
+  mockFetchDashboardStats.mockResolvedValue(null);
   cleanup();
 });
 
@@ -118,5 +125,84 @@ describe('Dashboard KPI Cards Enterprise Refinement Tests', () => {
     expect(screen.getByText(/Items need attention/i)).toBeTruthy();
     expect(container.querySelectorAll('.dash-kpi-card--warn').length).toBe(1);
     expect(container.querySelectorAll('.dash-kpi-card--featured').length).toBe(2);
+  });
+
+  test('reconciles POS billed GST total and staff commissions transparently in KPI subtitles', async () => {
+    mockFetchDashboardStats.mockResolvedValue({
+      todayRevenue: 7250,
+      todayBilledRevenue: 8555,
+      todayTax: 1305,
+      todayInvoices: 1,
+      todayExpenses: 1650,
+      todayOperatingExpenses: 0,
+      todayMaterialCost: 1650,
+      todayCommissions: 975,
+      todayProfit: 4625,
+      monthlyRevenue: 7250,
+      monthlyBilledRevenue: 8555,
+      monthlyExpenses: 1650,
+      netProfit: 4625,
+      profitMargin: 63.8,
+      todayAppointments: 1,
+      todayCompletedAppointments: 1,
+      totalCustomers: 2,
+      activeStaffCount: 1,
+      lowStockAlerts: 1,
+      trends: null
+    });
+
+    const { container } = render(<Dashboard setActivePage={vi.fn()} />);
+    await waitFor(() => expect(container.querySelectorAll('.dash-kpi-card').length).toBe(8));
+
+    expect(await screen.findByText(/1 paid bill · ₹8,555 billed incl\. GST/i)).toBeTruthy();
+    expect(await screen.findByText(/After ₹1,650 expenses & ₹975 comm\./i)).toBeTruthy();
+  });
+
+  test('displays honest ErrorState with Retry instead of fake zeros when dashboard stats API fails', async () => {
+    mockFetchDashboardStats.mockResolvedValue({
+      __error: true,
+      status: 503,
+      message: 'Database connection is offline.'
+    });
+
+    const { container } = render(<Dashboard setActivePage={vi.fn()} />);
+
+    expect(await screen.findByText('Unable to Load Live Dashboard Statistics')).toBeTruthy();
+    expect(screen.getByText('Database connection is offline.')).toBeTruthy();
+    expect(container.querySelectorAll('.dash-kpi-card').length).toBe(0);
+
+    // Retry recovers when backend comes back
+    mockFetchDashboardStats.mockResolvedValueOnce({
+      todayRevenue: 4500,
+      yesterdayRevenue: 3000,
+      todayBilledRevenue: 4500,
+      todayTax: 0,
+      todayInvoices: 1,
+      todayExpenses: 1200,
+      todayOperatingExpenses: 1200,
+      todayMaterialCost: 0,
+      todayCommissions: 0,
+      todayProfit: 3300,
+      monthlyRevenue: 7500,
+      monthlyBilledRevenue: 7500,
+      monthlyExpenses: 1200,
+      netProfit: 6300,
+      profitMargin: 84,
+      todayAppointments: 1,
+      todayCompletedAppointments: 1,
+      totalCustomers: 2,
+      newCustomersThisMonth: 1,
+      lastMonthNewCustomers: 1,
+      activeStaffCount: 1,
+      activeMemberships: 1,
+      lowStockAlerts: 1,
+      trends: null
+    });
+
+    const retryBtn = screen.getByRole('button', { name: /Retry/i });
+    retryBtn.click();
+
+    await waitFor(() => expect(container.querySelectorAll('.dash-kpi-card').length).toBe(8));
+    expect(screen.queryByText('Unable to Load Live Dashboard Statistics')).toBeNull();
   });
 });

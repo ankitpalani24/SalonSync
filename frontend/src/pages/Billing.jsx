@@ -308,7 +308,16 @@ const Billing = ({ apptForCheckout, clearApptCheckout }) => {
     addNotification, addToast, currentSalon, currentBranch, hasPermission, PERMISSIONS
   } = useApp();
 
-  const invoices = tenantFilter(db.invoices);
+  const allSalonInvoices = tenantFilter(db.invoices || []);
+  const salonBranches = tenantFilter(db.branches || []);
+  const invoices = useMemo(() => {
+    if (!currentBranch?._id) return allSalonInvoices;
+    return allSalonInvoices.filter(i => {
+      const bid = typeof i.branchId === 'object' ? i.branchId?._id : i.branchId;
+      if (!bid) return salonBranches.length <= 1;
+      return String(bid) === String(currentBranch._id);
+    });
+  }, [allSalonInvoices, currentBranch, salonBranches.length]);
   const customers = tenantFilter(db.customers);
   const services = tenantFilter(db.services);
   const products = tenantFilter(db.products);
@@ -682,13 +691,44 @@ const Billing = ({ apptForCheckout, clearApptCheckout }) => {
 
   // ── HISTORY STATS ──
   const historyStats = useMemo(() => {
-    const today = new Date(); today.setHours(0, 0, 0, 0);
-    const todayInv = invoices.filter(i => new Date(i.createdAt) >= today);
-    const todayRev = todayInv.reduce((s, i) => s + (i.finalAmount || 0), 0);
-    const totalRev = invoices.reduce((s, i) => s + (i.finalAmount || 0), 0);
-    const avgValue = invoices.length > 0 ? Math.round(totalRev / invoices.length) : 0;
-    const upiCount = invoices.filter(i => i.paymentMethod === 'UPI').length;
-    return { todayCount: todayInv.length, todayRev, totalRev, avgValue, total: invoices.length, upiCount };
+    const toLocalKey = (val) => {
+      if (!val) return '';
+      const d = new Date(val);
+      if (isNaN(d.getTime())) return '';
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    };
+    const todayKey = toLocalKey(new Date());
+    const paidInvoices = invoices.filter(i => i.paymentStatus !== 'Refunded' && i.status !== 'Cancelled');
+    const refundedCount = invoices.length - paidInvoices.length;
+
+    const getNetSales = (inv) => {
+      let itemGross = 0;
+      (inv.services || []).forEach(s => { itemGross += (Number(s.price) || 0) * (Number(s.quantity) || 1); });
+      (inv.products || []).forEach(p => { itemGross += (Number(p.price) || 0) * (Number(p.quantity) || 1); });
+      const gross = itemGross || Number(inv.finalAmount) || 0;
+      return Math.max(0, gross - (Number(inv.discount) || 0));
+    };
+
+    const todayInv = paidInvoices.filter(i => toLocalKey(i.createdAt || i.date) === todayKey);
+    const todayRev = todayInv.reduce((s, i) => s + (Number(i.finalAmount) || 0), 0);
+    const todayNetSales = todayInv.reduce((s, i) => s + getNetSales(i), 0);
+    const totalRev = paidInvoices.reduce((s, i) => s + (Number(i.finalAmount) || 0), 0);
+    const totalNetSales = paidInvoices.reduce((s, i) => s + getNetSales(i), 0);
+    const avgValue = paidInvoices.length > 0 ? Math.round(totalRev / paidInvoices.length) : 0;
+    const upiCount = paidInvoices.filter(i => i.paymentMethod === 'UPI').length;
+
+    return {
+      todayCount: todayInv.length,
+      todayRev,
+      todayNetSales,
+      totalRev,
+      totalNetSales,
+      avgValue,
+      paidCount: paidInvoices.length,
+      refundedCount,
+      total: invoices.length,
+      upiCount
+    };
   }, [invoices]);
 
   // ── FILTERED HISTORY ──
@@ -967,19 +1007,31 @@ const Billing = ({ apptForCheckout, clearApptCheckout }) => {
           <div className="billing-kpi-grid">
             <div className="billing-kpi-card">
               <div className="billing-kpi-icon" style={{ background: 'rgba(112,130,56,0.12)', color: 'var(--gold-primary)' }}><Receipt size={20} /></div>
-              <div><div className="billing-kpi-value">{formatNumber(historyStats.total)}</div><div className="billing-kpi-label">Total Invoices</div></div>
+              <div>
+                <div className="billing-kpi-value">{formatNumber(historyStats.paidCount)}</div>
+                <div className="billing-kpi-label">
+                  {historyStats.refundedCount > 0 ? `Paid Invoices (${historyStats.refundedCount} refunded)` : 'Paid Invoices'}
+                </div>
+              </div>
             </div>
             <div className="billing-kpi-card">
               <div className="billing-kpi-icon" style={{ background: 'rgba(46,204,113,0.12)', color: '#2ecc71' }}><IndianRupee size={20} /></div>
-              <div><div className="billing-kpi-value">{formatCurrency(historyStats.totalRev)}</div><div className="billing-kpi-label">Lifetime Revenue</div></div>
+              <div>
+                <div className="billing-kpi-value">{formatCurrency(historyStats.totalRev)}</div>
+                <div className="billing-kpi-label">
+                  {historyStats.totalNetSales !== historyStats.totalRev
+                    ? `Total Billed (Net ${formatCurrency(historyStats.totalNetSales)})`
+                    : 'Total Billed Revenue'}
+                </div>
+              </div>
             </div>
             <div className="billing-kpi-card">
               <div className="billing-kpi-icon" style={{ background: 'rgba(52,152,219,0.12)', color: '#3498db' }}><TrendingUp size={20} /></div>
-              <div><div className="billing-kpi-value">{formatCurrency(historyStats.avgValue)}</div><div className="billing-kpi-label">Avg Invoice Value</div></div>
+              <div><div className="billing-kpi-value">{formatCurrency(historyStats.avgValue)}</div><div className="billing-kpi-label">Avg Paid Invoice</div></div>
             </div>
             <div className="billing-kpi-card">
               <div className="billing-kpi-icon" style={{ background: 'rgba(230,126,34,0.12)', color: '#e67e22' }}><ArrowUpRight size={20} /></div>
-              <div><div className="billing-kpi-value">{formatNumber(historyStats.todayCount)}</div><div className="billing-kpi-label">Today's Bills ({formatCurrency(historyStats.todayRev)})</div></div>
+              <div><div className="billing-kpi-value">{formatNumber(historyStats.todayCount)}</div><div className="billing-kpi-label">Today's Paid Bills ({formatCurrency(historyStats.todayRev)})</div></div>
             </div>
           </div>
 
