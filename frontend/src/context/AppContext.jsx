@@ -515,8 +515,21 @@ export const AppProvider = ({ children }) => {
       });
       const data = await res.json();
       if (res.ok && data.success) {
+        if (data.data) {
+          setDb(prev => {
+            const exists = (prev.appointments || []).some(a => String(a._id) === String(data.data._id));
+            const nextAppts = exists ? prev.appointments : [data.data, ...(prev.appointments || [])];
+            localStorage.setItem('sf_appointments', JSON.stringify(nextAppts));
+            return { ...prev, appointments: nextAppts };
+          });
+        }
         await syncBackendData(token);
         return { success: true, data: data.data };
+      }
+      if (res.status === 401) {
+        const msg = 'Your session has expired. Please sign in again.';
+        addToast(msg, 'error');
+        return { success: false, message: msg };
       }
       const msg = data.message || 'Failed to book appointment.';
       addToast(msg, 'error');
@@ -2348,8 +2361,20 @@ export const AppProvider = ({ children }) => {
       });
       const data = await res.json();
       if (res.ok && data.success) {
+        if (data.data) {
+          setDb(prev => {
+            const exists = (prev.invoices || []).some(i => String(i._id) === String(data.data._id));
+            const nextInvs = exists ? prev.invoices : [data.data, ...(prev.invoices || [])];
+            localStorage.setItem('sf_invoices', JSON.stringify(nextInvs));
+            return { ...prev, invoices: nextInvs };
+          });
+        }
         await syncBackendData(token);
         return data.data;
+      }
+      if (res.status === 401) {
+        addToast('Your session has expired. Please sign in again.', 'error');
+        return null;
       }
       addToast(data.message || 'Failed to create invoice.', 'error');
       return null;

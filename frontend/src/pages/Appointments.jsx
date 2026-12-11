@@ -6,7 +6,7 @@ import {
   Repeat, Layers, Award, UserPlus, CheckSquare, Square, Info, ShieldCheck
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { getTodayDateStr, getCurrentMinutes, isPastDateStr, isPastDateTime } from '../utils/dateValidation';
+import { getTodayDateStr, getCurrentMinutes, formatLocalDateStr, isPastDateStr, isPastDateTime } from '../utils/dateValidation';
 
 // ─── SERVICE COLOR PALETTE ENGINE ───────────────────────────────────────────
 const SERVICE_COLORS = [
@@ -29,15 +29,14 @@ const getServiceColor = (serviceName = '') => {
 
 // ─── SALON SCHEDULING CONSTANTS ──────────────────────────────────────────────
 const SALON_OPEN_HOUR = 8;  // 08:00
-const SALON_CLOSE_HOUR = 20; // 20:00
+const SALON_CLOSE_HOUR = 21; // 21:00
 const DEFAULT_STAFF_START = 9;  // 09:00
-const DEFAULT_STAFF_END = 19;   // 19:00
+const DEFAULT_STAFF_END = 21;   // 21:00
 const BUFFER_MINUTES = 15;      // 15 mins setup/cleanup buffer time
 
-// Scheduled Breaks
+// Scheduled Breaks (lunch break only; avoid blocking late-afternoon bookings)
 const BREAK_TIMES = [
-  { name: 'Lunch Break', start: 13 * 60, end: 14 * 60 },      // 13:00 - 14:00
-  { name: 'Tea Break', start: 16 * 60 + 30, end: 17 * 60 }    // 16:30 - 17:00
+  { name: 'Lunch Break', start: 13 * 60, end: 14 * 60 } // 13:00 - 14:00
 ];
 
 const TIME_SLOTS = [
@@ -95,11 +94,14 @@ const Appointments = ({ setActivePage, setSelectedApptForCheckout }) => {
   const appointments = tenantFilter(db.appointments || []);
   const customers = tenantFilter(db.customers || []);
   const services = tenantFilter(db.services || []);
-  const staffMembers = tenantFilter(db.staff || []).filter(s => {
+  const allSalonStaff = tenantFilter(db.staff || []);
+  const branchStaffMembers = allSalonStaff.filter(s => {
     if (!currentBranch) return true;
     const bid = typeof s.branchId === 'object' ? s.branchId?._id : s.branchId;
     return !bid || String(bid) === String(currentBranch._id);
   });
+  // Fall back to salon-wide staff if current branch has no staff specifically assigned
+  const staffMembers = branchStaffMembers.length > 0 ? branchStaffMembers : allSalonStaff;
   const activeStaffMembers = staffMembers.filter(s => s.status !== 'Inactive');
   const invoices = tenantFilter(db.invoices || []);
   const attendanceList = tenantFilter(db.attendance || []);
@@ -153,14 +155,19 @@ const Appointments = ({ setActivePage, setSelectedApptForCheckout }) => {
     const isToday = dateStr === getTodayDateStr();
     const nowMinutes = isToday ? getCurrentMinutes() : -1;
 
-    // Check Staff Leave / Attendance
+    // Check Staff Leave / Attendance (never block clocked-in active staff whose workingHours is 0 until clock-out)
     const staffAtt = attendanceList.find(a => {
       const sid = typeof a.staffId === 'object' ? a.staffId?._id : a.staffId;
-      const aDate = a.date ? new Date(a.date).toISOString().split('T')[0] : '';
+      const aDate = a.date ? formatLocalDateStr(a.date) : '';
       return String(sid) === String(staffId) && aDate === dateStr;
     });
 
-    if (staffAtt && (staffAtt.workingHours === 0 || staffAtt.status === 'Absent' || staffAtt.status === 'Leave')) {
+    if (
+      staffAtt &&
+      (staffAtt.status === 'Absent' ||
+        staffAtt.status === 'Leave' ||
+        (staffAtt.checkIn && staffAtt.checkOut && staffAtt.workingHours === 0))
+    ) {
       return [];
     }
 
@@ -413,18 +420,24 @@ const Appointments = ({ setActivePage, setSelectedApptForCheckout }) => {
   // ────────────────────────────────────────────────────────────────────────────
   const handleOpenWizard = (presetDateStr, presetTime, presetStaffId) => {
     const today = getTodayDateStr();
+    const tomorrow = formatLocalDateStr(new Date(Date.now() + 86400000));
     if (presetDateStr && isPastDateStr(presetDateStr)) {
       addToast('Cannot book appointments on past dates.', 'error');
       return;
     }
     if (presetDateStr && presetTime && isPastDateTime(presetDateStr, presetTime)) {
-      addToast('Cannot book a time slot that has already passed today.', 'error');
-      return;
+      addToast('Cannot book a time slot that has already passed today. Opening next open day.', 'info');
+      presetDateStr = tomorrow;
+      presetTime = '';
     }
 
-    const defaultDate = presetDateStr || (isPastDateStr(formatDateStr(currentDate)) ? today : formatDateStr(currentDate));
+    const baseDate = presetDateStr || (isPastDateStr(formatDateStr(currentDate)) ? today : formatDateStr(currentDate));
+    // If today has already reached/passed closing window (e.g. >= 20:00), default to tomorrow
+    const defaultDate = !presetDateStr && baseDate === today && getCurrentMinutes() >= (SALON_CLOSE_HOUR - 1) * 60
+      ? tomorrow
+      : baseDate;
     setWizardStep(1);
-    setBookingCustType('registered');
+    setBookingCustType(customers.length > 0 ? 'registered' : 'walkin');
     setSelectedCustId(customers[0]?._id || '');
     setWalkinName('');
     setWalkinPhone('');
@@ -459,6 +472,7 @@ const Appointments = ({ setActivePage, setSelectedApptForCheckout }) => {
       let custId = selectedCustId;
       let isWalkin = false;
       let custName = '';
+      let walkinCustPhone = '';
 
       if (bookingCustType === 'walkin' || (!selectedCustId && walkinName)) {
         if (!walkinName.trim()) {
@@ -467,12 +481,13 @@ const Appointments = ({ setActivePage, setSelectedApptForCheckout }) => {
         }
         isWalkin = true;
         custName = walkinName.trim();
-        if (addCustomer) {
-          const newCust = await addCustomer({ name: `${walkinName.trim()} (Walk-in)`, phone: walkinPhone.trim() || 'Walk-in' });
-          if (!newCust || !newCust._id) {
-            return;
-          }
-          custId = newCust._id;
+        walkinCustPhone = walkinPhone.trim();
+        const existingByPhone = walkinCustPhone
+          ? customers.find(c => c.phone && c.phone.trim() === walkinCustPhone)
+          : null;
+        if (existingByPhone) {
+          custId = existingByPhone._id;
+          custName = existingByPhone.name;
         }
       } else if (selectedCustId) {
         const existingCust = customers.find(c => String(c._id) === String(selectedCustId));
@@ -497,7 +512,8 @@ const Appointments = ({ setActivePage, setSelectedApptForCheckout }) => {
       // Primary Appointment
       const result = await addAppointment({
         customerId: custId || null,
-        customerName: custName || 'Walk-in Client',
+        customerName: isWalkin ? `${custName} (Walk-in)` : (custName || 'Walk-in Client'),
+        customerPhone: walkinCustPhone || 'Walk-in',
         services: selectedServiceObjs,
         staffId: staffIdToUse,
         staffName: staffMemberObj ? staffMemberObj.name : 'Senior Stylist',
@@ -1286,7 +1302,21 @@ const Appointments = ({ setActivePage, setSelectedApptForCheckout }) => {
                   <div className="crm-empty-state" style={{ background: 'rgba(231, 76, 60, 0.1)', borderColor: 'rgba(231, 76, 60, 0.3)', color: '#ec7063' }}>
                     <AlertCircle size={24} style={{ marginBottom: '0.5rem' }} />
                     <br />
-                    No open time slots available on <strong>{bookingDate}</strong> for the selected stylist/duration. Staff may be on break, off duty, or fully booked. Please select another date or stylist.
+                    No open time slots available on <strong>{bookingDate}</strong> for the selected stylist/duration. Staff may be on leave or today's window has ended.
+                    <div style={{ marginTop: '0.85rem' }}>
+                      <button
+                        type="button"
+                        className="gold-btn"
+                        style={{ margin: '0 auto' }}
+                        onClick={() => {
+                          const base = new Date(`${bookingDate}T00:00:00`);
+                          base.setDate(base.getDate() + 1);
+                          setBookingDate(formatLocalDateStr(base));
+                        }}
+                      >
+                        Check Next Day&apos;s Available Slots →
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <div className="wizard-slots-grid">
@@ -1462,7 +1492,7 @@ const Appointments = ({ setActivePage, setSelectedApptForCheckout }) => {
                 )}
 
                 {/* POS Checkout Hook */}
-                {currentUser?.role !== 'CLIENT' && selectedAppt.status === 'Completed' && (
+                {currentUser?.role !== 'CLIENT' && selectedAppt.status !== 'Cancelled' && (
                   <button className="gold-btn gcal-submit-btn" onClick={handleProceedToCheckout}>
                     <CreditCard size={16} /> Proceed to POS Checkout
                   </button>

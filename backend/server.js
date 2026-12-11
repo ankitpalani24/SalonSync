@@ -40,11 +40,16 @@ app.use(correlationAndLogger);
 // ── CORS Configuration ──────────────────────────────────────
 const allowedOrigins = [
   "http://localhost:5173",
+  "http://127.0.0.1:5173",
+  "http://localhost:4173",
+  "http://127.0.0.1:4173",
   "https://salonsync-iota.vercel.app"
 ];
 
 // Vercel preview deploy pattern: salonsync-<hash>-<user>.vercel.app
 const VERCEL_PREVIEW_PATTERN = /^https:\/\/salonsync[a-z0-9-]*\.vercel\.app$/;
+// Local development & LAN origin pattern (matches frontend/src/config/api.js)
+const LOCAL_DEV_ORIGIN_PATTERN = /^http:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|[a-zA-Z0-9-]+\.local)(:\d+)?$/;
 
 app.use(cors({
   origin: (origin, callback) => {
@@ -53,6 +58,7 @@ app.use(cors({
     
     const isAllowed = allowedOrigins.includes(origin) || 
                       VERCEL_PREVIEW_PATTERN.test(origin) || 
+                      (process.env.NODE_ENV !== 'production' && LOCAL_DEV_ORIGIN_PATTERN.test(origin)) ||
                       (process.env.FRONTEND_URL && origin === process.env.FRONTEND_URL);
                       
     if (isAllowed) {

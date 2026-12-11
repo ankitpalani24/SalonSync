@@ -452,4 +452,44 @@ describe('QA Audit Regression Suite — Dates, Customers, Staff, Lifecycle & Fin
     expect(updatedUser.tokenVersion).toBe(2);
     expect(await bcrypt.compare('NewStrongPass99!', updatedUser.password)).toBe(true);
   });
+
+  // 8. WALK-IN APPOINTMENT CREATION WITH CUSTOMERNAME/PHONE + EXISTING PHONE REUSE
+  test('walk-in appointment preserves customerName/phone and reuses existing customer when phone matches', async () => {
+    const tomorrow = getBusinessDateOffset(1);
+    const res1 = await request(app)
+      .post('/api/appointments')
+      .set('Authorization', `Bearer ${ownerAToken}`)
+      .set('Idempotency-Key', 'qa-walkin-1')
+      .send({
+        customerName: 'Neha Walkin (Walk-in)',
+        customerPhone: '9777712345',
+        staffId: activeStaff._id,
+        branchId: branchA._id,
+        services: [{ serviceId: serviceA._id, name: serviceA.name, price: serviceA.price }],
+        date: tomorrow,
+        time: '11:00'
+      });
+    expect(res1.status).toBe(201);
+    const walkinCust = await models.Customer.findById(res1.body.data.customerId);
+    expect(walkinCust).toBeTruthy();
+    expect(walkinCust.name).toBe('Neha Walkin (Walk-in)');
+    expect(walkinCust.phone).toBe('9777712345');
+
+    // Second booking with same phone at another time reuses walkinCust instead of failing 409
+    const res2 = await request(app)
+      .post('/api/appointments')
+      .set('Authorization', `Bearer ${ownerAToken}`)
+      .set('Idempotency-Key', 'qa-walkin-2')
+      .send({
+        customerName: 'Neha Repeat',
+        customerPhone: '9777712345',
+        staffId: activeStaff._id,
+        branchId: branchA._id,
+        services: [{ serviceId: serviceA._id, name: serviceA.name, price: serviceA.price }],
+        date: tomorrow,
+        time: '14:00'
+      });
+    expect(res2.status).toBe(201);
+    expect(String(res2.body.data.customerId)).toBe(String(walkinCust._id));
+  });
 });

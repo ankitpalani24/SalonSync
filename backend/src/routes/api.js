@@ -782,7 +782,7 @@ const validateFutureOrPresentSlot = (dateInput, timeStr) => {
   return { valid: true, dateStr: apptDateStr, startMin: parsedTime.minutes };
 };
 
-const APPOINTMENT_FIELDS = ['customerId', 'staffId', 'services', 'date', 'time', 'status', 'salonId', 'branchId', 'duration', 'cancellationReason'];
+const APPOINTMENT_FIELDS = ['customerId', 'customerName', 'customerPhone', 'staffId', 'services', 'date', 'time', 'status', 'salonId', 'branchId', 'duration', 'cancellationReason'];
 
 router.get('/appointments', requirePermission('appointments.view'), safeHandler(async (req, res) => {
   let filter = { ...req.tenantFilter };
@@ -920,6 +920,9 @@ router.post('/appointments', sensitiveActionLimiter, requireIdempotency, require
     let customerDoc = null;
     if (finalCustomerId) {
       customerDoc = await models.Customer.findOne({ salonId: targetSalonId, $or: [{ _id: finalCustomerId }, { name: req.body.customerName }] });
+    }
+    if (!customerDoc && req.body.customerPhone && req.body.customerPhone !== 'Walk-in') {
+      customerDoc = await models.Customer.findOne({ salonId: targetSalonId, phone: String(req.body.customerPhone).trim() });
     }
     if (!customerDoc && req.body.customerName) {
       customerDoc = await models.Customer.create({
@@ -2255,7 +2258,7 @@ router.post('/invoices', sensitiveActionLimiter, requireIdempotency, requirePerm
         });
       }
 
-      const price = Number(item.price) || (targetProduct ? Number(targetProduct.sellingPrice) : 0) || 0;
+      const price = (item.price !== undefined && item.price !== null && item.price !== '') ? (Number(item.price) || 0) : (targetProduct ? (Number(targetProduct.sellingPrice) || 0) : 0);
       const name = item.name || (targetProduct ? targetProduct.name : 'Retail Product');
 
       if (targetProduct) {

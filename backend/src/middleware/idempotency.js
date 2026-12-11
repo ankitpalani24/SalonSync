@@ -5,11 +5,11 @@ const models = require('../models');
  * Normalizes request body for consistent cryptographic hashing.
  */
 const hashRequestBody = (body) => {
-  if (!body || typeof body !== 'object') return '';
-  const sortedKeys = Object.keys(body).sort();
+  const safeBody = (body && typeof body === 'object') ? body : {};
+  const sortedKeys = Object.keys(safeBody).sort();
   const sortedObj = {};
   for (const k of sortedKeys) {
-    sortedObj[k] = body[k];
+    sortedObj[k] = safeBody[k];
   }
   return crypto.createHash('sha256').update(JSON.stringify(sortedObj)).digest('hex');
 };

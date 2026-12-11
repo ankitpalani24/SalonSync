@@ -312,11 +312,13 @@ const Billing = ({ apptForCheckout, clearApptCheckout }) => {
   const customers = tenantFilter(db.customers);
   const services = tenantFilter(db.services);
   const products = tenantFilter(db.products);
-  const staff = tenantFilter(db.staff).filter(s => {
+  const allSalonStaff = tenantFilter(db.staff);
+  const branchStaff = allSalonStaff.filter(s => {
     if (!currentBranch) return true;
     const bid = typeof s.branchId === 'object' ? s.branchId?._id : s.branchId;
     return !bid || String(bid) === String(currentBranch._id);
   });
+  const staff = branchStaff.length > 0 ? branchStaff : allSalonStaff;
 
   const [activePane, setActivePane] = useState('pos');
   const [selectedInvoice, setSelectedInvoice] = useState(null);
@@ -324,6 +326,7 @@ const Billing = ({ apptForCheckout, clearApptCheckout }) => {
   const [refundingId, setRefundingId] = useState(null);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const invoiceRef = useRef(null);
+  const appliedApptIdRef = useRef(null);
 
   useEffect(() => {
     if (selectedInvoice) {
@@ -359,34 +362,39 @@ const Billing = ({ apptForCheckout, clearApptCheckout }) => {
   const pointsAvailable = selectedCustomerObj?.loyaltyPoints || 0;
   const actualPointsRedeemed = Math.min(Number(redeemPoints) || 0, pointsAvailable);
 
-  // Appointment checkout preset
+  // Appointment checkout preset (apply once per appointment ID so background sync never resets user cart edits)
   useEffect(() => {
-    if (apptForCheckout) {
-      const custId = typeof apptForCheckout.customerId === 'object' && apptForCheckout.customerId !== null
-        ? apptForCheckout.customerId._id : apptForCheckout.customerId;
-      const stfId = typeof apptForCheckout.staffId === 'object' && apptForCheckout.staffId !== null
-        ? apptForCheckout.staffId._id : apptForCheckout.staffId;
-      
-      setSelectedCustId(custId || '');
-      setSelectedStaffId(stfId || '');
-
-      const apptServices = (apptForCheckout.services || []).map((s, idx) => {
-        const sId = typeof s.serviceId === 'object' ? s.serviceId?._id : s.serviceId;
-        const matched = services.find(srv => (sId && String(srv._id) === String(sId)) || srv.name === s.name);
-        return {
-          serviceId: matched ? matched._id : (sId || `appt_srv_${idx}_${Date.now()}`),
-          name: s.name || matched?.name || 'Salon Treatment',
-          price: Number(s.price !== undefined && s.price !== null ? s.price : matched?.price) || 0,
-          category: matched?.category || s.category || 'Service',
-          quantity: Number(s.quantity) || 1
-        };
-      });
-
-      if (apptServices.length > 0) {
-        setCheckoutServices(apptServices);
-      }
-      setActivePane('pos');
+    if (!apptForCheckout?._id) {
+      appliedApptIdRef.current = null;
+      return;
     }
+    if (appliedApptIdRef.current === String(apptForCheckout._id)) return;
+    appliedApptIdRef.current = String(apptForCheckout._id);
+
+    const custId = typeof apptForCheckout.customerId === 'object' && apptForCheckout.customerId !== null
+      ? apptForCheckout.customerId._id : apptForCheckout.customerId;
+    const stfId = typeof apptForCheckout.staffId === 'object' && apptForCheckout.staffId !== null
+      ? apptForCheckout.staffId._id : apptForCheckout.staffId;
+    
+    setSelectedCustId(custId || '');
+    setSelectedStaffId(stfId || '');
+
+    const apptServices = (apptForCheckout.services || []).map((s, idx) => {
+      const sId = typeof s.serviceId === 'object' ? s.serviceId?._id : s.serviceId;
+      const matched = services.find(srv => (sId && String(srv._id) === String(sId)) || srv.name === s.name);
+      return {
+        serviceId: matched ? matched._id : (sId || `appt_srv_${idx}_${Date.now()}`),
+        name: s.name || matched?.name || 'Salon Treatment',
+        price: Number(s.price !== undefined && s.price !== null ? s.price : matched?.price) || 0,
+        category: matched?.category || s.category || 'Service',
+        quantity: Number(s.quantity) || 1
+      };
+    });
+
+    if (apptServices.length > 0) {
+      setCheckoutServices(apptServices);
+    }
+    setActivePane('pos');
   }, [apptForCheckout, services]);
 
   // ── HELPERS ──
@@ -422,36 +430,58 @@ const Billing = ({ apptForCheckout, clearApptCheckout }) => {
   const finalAmount = Math.max(0, Math.round(subTotal + calculatedTax - Number(discountAmt || 0) - Number(actualPointsRedeemed || 0)));
 
   // ── CART HANDLERS ──
-  const handleAddService = () => {
-    if (!tempSrvId) return;
-    const s = services.find(srv => String(srv._id) === String(tempSrvId));
-    if (!s) return;
-    if (checkoutServices.some(item => String(item.serviceId) === String(tempSrvId))) return;
-    setCheckoutServices(prev => [...prev, {
-      serviceId: s._id,
-      name: s.name,
-      price: Number(s.price) || 0,
-      category: s.category || 'Service',
-      quantity: 1
-    }]);
+  const addServiceById = (srvId) => {
+    if (!srvId) return false;
+    const s = services.find(srv => String(srv._id) === String(srvId));
+    if (!s) return false;
+    setCheckoutServices(prev => {
+      if (prev.some(item => String(item.serviceId) === String(srvId))) {
+        return prev.map(item => String(item.serviceId) === String(srvId)
+          ? { ...item, quantity: (Number(item.quantity) || 1) + 1 }
+          : item);
+      }
+      return [...prev, {
+        serviceId: s._id,
+        name: s.name,
+        price: Number(s.price) || 0,
+        category: s.category || 'Service',
+        quantity: 1
+      }];
+    });
     setTempSrvId('');
+    return true;
   };
 
-  const handleAddProduct = () => {
-    if (!tempProdId) return;
-    const p = products.find(prod => String(prod._id) === String(tempProdId));
-    if (!p) return;
-    if (p.quantity <= 0) { addToast(`Cannot add ${p.name}. Out of stock!`, 'error'); return; }
-    if (checkoutProducts.some(item => String(item.productId) === String(tempProdId))) return;
-    setCheckoutProducts(prev => [...prev, {
-      productId: p._id,
-      name: p.name,
-      price: Number(p.sellingPrice) || 0,
-      sku: p.sku || 'N/A',
-      quantity: 1
-    }]);
+  const addProductById = (prodId) => {
+    if (!prodId) return false;
+    const p = products.find(prod => String(prod._id) === String(prodId));
+    if (!p) return false;
+    if (p.quantity <= 0) { addToast(`Cannot add ${p.name}. Out of stock!`, 'error'); return false; }
+    setCheckoutProducts(prev => {
+      const existing = prev.find(item => String(item.productId) === String(prodId));
+      if (existing) {
+        if (existing.quantity + 1 > p.quantity) {
+          addToast(`Only ${p.quantity} units of ${p.name} in stock.`, 'warning');
+          return prev;
+        }
+        return prev.map(item => String(item.productId) === String(prodId)
+          ? { ...item, quantity: item.quantity + 1 }
+          : item);
+      }
+      return [...prev, {
+        productId: p._id,
+        name: p.name,
+        price: Number(p.sellingPrice) || 0,
+        sku: p.sku || 'N/A',
+        quantity: 1
+      }];
+    });
     setTempProdId('');
+    return true;
   };
+
+  const handleAddService = () => addServiceById(tempSrvId);
+  const handleAddProduct = () => addProductById(tempProdId);
   const handleRemoveService = (id) => setCheckoutServices(prev => prev.filter(s => s.serviceId !== id));
   const handleRemoveProduct = (id) => setCheckoutProducts(prev => prev.filter(p => p.productId !== id));
   const handleQuantityChange = (type, id, delta) => {
@@ -698,7 +728,16 @@ const Billing = ({ apptForCheckout, clearApptCheckout }) => {
 
             {/* Add Service */}
             <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem', flexWrap: 'wrap', alignItems: 'center' }}>
-              <select className="form-control" style={{ flex: '1 1 200px', minWidth: '180px', height: '42px', boxSizing: 'border-box' }} value={tempSrvId} onChange={(e) => setTempSrvId(e.target.value)}>
+              <select
+                className="form-control"
+                style={{ flex: '1 1 200px', minWidth: '180px', height: '42px', boxSizing: 'border-box' }}
+                value={tempSrvId}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setTempSrvId(val);
+                  if (val) addServiceById(val);
+                }}
+              >
                 <option value="">-- Add Treatment Service --</option>
                 {services.map(s => <option key={s._id} value={s._id}>{s.category ? `[${s.category}] ` : ''}{s.name} (₹{s.price})</option>)}
               </select>
@@ -707,7 +746,16 @@ const Billing = ({ apptForCheckout, clearApptCheckout }) => {
 
             {/* Add Product */}
             <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.25rem', flexWrap: 'wrap', alignItems: 'center' }}>
-              <select className="form-control" style={{ flex: '1 1 200px', minWidth: '180px', height: '42px', boxSizing: 'border-box' }} value={tempProdId} onChange={(e) => setTempProdId(e.target.value)}>
+              <select
+                className="form-control"
+                style={{ flex: '1 1 200px', minWidth: '180px', height: '42px', boxSizing: 'border-box' }}
+                value={tempProdId}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setTempProdId(val);
+                  if (val) addProductById(val);
+                }}
+              >
                 <option value="">-- Add Retail Product --</option>
                 {products.map(p => <option key={p._id} value={p._id}>{p.name} (₹{p.sellingPrice} • Stock: {p.quantity})</option>)}
               </select>
